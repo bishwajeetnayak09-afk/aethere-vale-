@@ -6,10 +6,29 @@ export type ProfessionId = 'blacksmith' | 'alchemist' | 'merchant';
 
 export type ZoneId =
   | 'solgard'
+  | 'palace_solgard'
+  | 'fief_montfort'
   | 'verdant'
+  | 'palace_verdant'
+  | 'fief_starbough'
   | 'ironpeak'
+  | 'palace_ironpeak'
+  | 'fief_goldvein'
   | 'aurelia'
+  | 'palace_aurelia'
+  | 'fief_devries'
   | 'ashen'
+  | 'palace_ashen'
+  | 'fief_valerius'
+  | 'kingdom_frostwatch'
+  | 'palace_frostwatch'
+  | 'kingdom_sunspire'
+  | 'palace_sunspire'
+  | 'forest_solgard'
+  | 'forest_whisperwood'
+  | 'forest_ironpass'
+  | 'forest_corsair_cove'
+  | 'forest_ashen_wastes'
   | 'housing'
   | 'guild_castle'
   | 'dungeon_warren'
@@ -179,6 +198,7 @@ export interface NpcDef {
   backstory?: string;
   transport?: 'foot' | 'carriage' | 'wagon';
   patrolBeat?: { dx: number; dy: number; speed: number };
+  governsFief?: ZoneId;
   marriageable: boolean;
   favoriteGifts: string[];
   likedGifts: string[];
@@ -216,7 +236,7 @@ export interface ZoneDef {
   id: ZoneId;
   name: string;
   kingdom: string;
-  type: 'kingdom' | 'wilds' | 'dungeon' | 'raid' | 'housing' | 'guild';
+  type: 'kingdom' | 'palace' | 'fief' | 'forest' | 'wilds' | 'dungeon' | 'raid' | 'housing' | 'guild';
   recommendedTier: ItemTier;
   description: string;
   ambientColor: string;
@@ -312,6 +332,8 @@ export interface WorldState {
   dungeonsCleared: number;
   openedChests?: string[];
   discussedTopics?: string[];
+  fiefDevelopment?: Record<string, number>;
+  trackedZoneId?: ZoneId | null;
 }
 
 export interface GameSaveData {

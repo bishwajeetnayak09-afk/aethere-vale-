@@ -1,8 +1,8 @@
 import { ItemTier, ZoneId } from '../types/game';
 
 export const TILE_SIZE = 32;
-export const MAP_COLS = 64;
-export const MAP_ROWS = 44;
+export const MAP_COLS = 88;
+export const MAP_ROWS = 58;
 
 export type TileKind = 'ground' | 'path' | 'wall' | 'water' | 'lava' | 'floor' | 'carpet' | 'tree' | 'bridge';
 
@@ -121,8 +121,8 @@ function drawWalledRoom(
   drawRect(grid, x + 1, y + 1, w - 2, h - 2, interior);
   const mx = x + Math.floor(w / 2);
   const my = y + Math.floor(h / 2);
-  if (doorSide === 'south') drawRect(grid, mx - 1, y + h - 1, 3, 1, 'path');
-  if (doorSide === 'north') drawRect(grid, mx - 1, y, 3, 1, 'path');
+  if (doorSide === 'south') drawRect(grid, mx - 2, y + h - 1, 4, 1, 'path');
+  if (doorSide === 'north') drawRect(grid, mx - 2, y, 4, 1, 'path');
   if (doorSide === 'east') drawRect(grid, x + w - 1, my - 1, 1, 3, 'path');
   if (doorSide === 'west') drawRect(grid, x, my - 1, 1, 3, 'path');
 }
@@ -169,6 +169,303 @@ function addBorder(grid: TileKind[][], kind: TileKind) {
   }
 }
 
+interface CapitalConfig {
+  id: ZoneId;
+  borderTile: TileKind;
+  moatWater?: boolean;
+  southHarbor?: boolean;
+  eastLavaMoat?: boolean;
+  bannerColor: string;
+  wallTowerColor: string;
+  palaceZone: ZoneId;
+  palaceLabel: string;
+  palaceColor: string;
+  portals: ZonePortal[];
+  stations: ZoneStation[];
+  extraBuildings?: (tiles: TileKind[][]) => void;
+  extraProps?: ZonePropDef[];
+}
+
+function buildCapitalMap(cfg: CapitalConfig): ZoneMapData {
+  const tiles = createEmptyGrid('ground');
+  addBorder(tiles, cfg.borderTile);
+
+  if (cfg.moatWater) {
+    drawRect(tiles, 8, 5, 72, 48, 'water');
+  }
+  if (cfg.southHarbor) {
+    drawRect(tiles, 2, 51, 84, 6, 'water');
+  }
+  if (cfg.eastLavaMoat) {
+    drawRect(tiles, 79, 5, 3, 48, 'lava');
+  }
+
+  // Walled Citadel Interior (c=10..77, r=7..50)
+  drawRect(tiles, 10, 7, 68, 44, 'floor');
+  drawCityRamparts(tiles, 10, 7, 68, 44, { north: 42, south: 42, west: 27, east: 27 });
+
+  // Main Boulevards
+  drawRect(tiles, 42, 1, 4, 56, 'path');
+  drawRect(tiles, 1, 27, 86, 4, 'path');
+
+  if (cfg.moatWater) {
+    drawRect(tiles, 42, 4, 4, 4, 'bridge');
+    drawRect(tiles, 42, 50, 4, 4, 'bridge');
+    drawRect(tiles, 7, 27, 4, 4, 'bridge');
+    drawRect(tiles, 77, 27, 4, 4, 'bridge');
+  }
+  if (cfg.southHarbor) {
+    drawRect(tiles, 42, 50, 4, 7, 'bridge');
+    drawRect(tiles, 20, 50, 3, 5, 'bridge');
+    drawRect(tiles, 65, 50, 3, 5, 'bridge');
+  }
+  if (cfg.eastLavaMoat) {
+    drawRect(tiles, 78, 27, 5, 4, 'bridge');
+  }
+
+  // Royal Palace Facade (Kings/Queens remain strictly inside palace_*)
+  drawWalledRoom(tiles, 35, 8, 18, 7, 'floor', 'south');
+  placeBuildingFootprint(tiles, 36, 9, 16, 4);
+  drawRect(tiles, 42, 13, 4, 3, 'path');
+
+  // Grand Civic Plaza (c=32..55, r=21..36)
+  drawRect(tiles, 32, 21, 24, 16, 'floor');
+  drawRect(tiles, 43, 24, 2, 2, 'water');
+
+  // West Shop Wing (Apothecary & Market Pavilion)
+  placeBuildingFootprint(tiles, 20, 20, 4, 3);
+  placeBuildingFootprint(tiles, 20, 32, 4, 3);
+  placeBuildingFootprint(tiles, 16, 12, 4, 3);
+
+  // East Shop Wing (Tavern & Blacksmith)
+  placeBuildingFootprint(tiles, 60, 20, 4, 3);
+  placeBuildingFootprint(tiles, 60, 32, 4, 3);
+
+  // Inner Residential & Artisan Districts (leaving NPC coordinates clean!)
+  placeBuildingFootprint(tiles, 14, 38, 3, 2);
+  placeBuildingFootprint(tiles, 14, 43, 3, 2);
+  placeBuildingFootprint(tiles, 68, 40, 3, 2);
+  placeBuildingFootprint(tiles, 55, 11, 3, 2);
+  placeBuildingFootprint(tiles, 28, 11, 3, 2);
+
+  // Corner Citadel Towers
+  placeBuildingFootprint(tiles, 10, 7, 2, 2);
+  placeBuildingFootprint(tiles, 76, 7, 2, 2);
+  placeBuildingFootprint(tiles, 10, 49, 2, 2);
+  placeBuildingFootprint(tiles, 76, 49, 2, 2);
+
+  if (cfg.extraBuildings) cfg.extraBuildings(tiles);
+
+  if (cfg.borderTile === 'tree') {
+    scatterTrees(tiles, [
+      [3, 4], [6, 10], [4, 20], [5, 36], [4, 49], [82, 5], [84, 16], [82, 37], [83, 50], [28, 54], [58, 54],
+    ]);
+  }
+
+  const baseProps: ZonePropDef[] = [
+    { x: 10, y: 7, kind: 'castle_tower', color: cfg.wallTowerColor },
+    { x: 76, y: 7, kind: 'castle_tower', color: cfg.wallTowerColor },
+    { x: 10, y: 49, kind: 'castle_tower', color: cfg.wallTowerColor },
+    { x: 76, y: 49, kind: 'castle_tower', color: cfg.wallTowerColor },
+    { x: 36, y: 9, kind: 'castle_tower', color: cfg.palaceColor },
+    { x: 50, y: 9, kind: 'castle_tower', color: cfg.palaceColor },
+    { x: 42, y: 10, kind: 'house_manor', color: cfg.bannerColor },
+    { x: 39, y: 15, kind: 'banner', color: cfg.bannerColor },
+    { x: 48, y: 15, kind: 'banner', color: cfg.bannerColor },
+    { x: 16, y: 12, kind: 'shop_magic', color: '#312e81' },
+    { x: 20, y: 20, kind: 'shop_alchemy', color: '#059669' },
+    { x: 20, y: 32, kind: 'shop_market', color: '#ca8a04' },
+    { x: 60, y: 20, kind: 'shop_tavern', color: '#b45309' },
+    { x: 60, y: 32, kind: 'shop_forge', color: '#ea580c' },
+    { x: 14, y: 38, kind: 'house_cottage', color: '#92400e' },
+    { x: 14, y: 43, kind: 'house_cottage', color: '#78350f' },
+    { x: 68, y: 40, kind: 'house_cottage', color: '#92400e' },
+    { x: 55, y: 11, kind: 'house_manor', color: cfg.bannerColor },
+    { x: 28, y: 11, kind: 'house_manor', color: '#334155' },
+    { x: 32, y: 42, kind: 'well' },
+    { x: 55, y: 42, kind: 'well' },
+    { x: 29, y: 44, kind: 'crops' },
+    { x: 31, y: 44, kind: 'crops' },
+    { x: 65, y: 45, kind: 'crops' },
+    { x: 41, y: 18, kind: 'lamp' },
+    { x: 46, y: 18, kind: 'lamp' },
+    { x: 41, y: 34, kind: 'lamp' },
+    { x: 46, y: 34, kind: 'lamp' },
+    { x: 33, y: 26, kind: 'lamp' },
+    { x: 54, y: 26, kind: 'lamp' },
+    { x: 24, y: 25, kind: 'lamp' },
+    { x: 24, y: 36, kind: 'lamp' },
+    { x: 58, y: 25, kind: 'lamp' },
+    { x: 58, y: 36, kind: 'lamp' },
+    ...(cfg.extraProps || []),
+  ];
+
+  return {
+    id: cfg.id,
+    tiles,
+    portals: [
+      { x: 44, y: 14, targetZone: cfg.palaceZone, targetX: 44, targetY: 47, label: cfg.palaceLabel, color: cfg.palaceColor },
+      ...cfg.portals,
+    ],
+    stations: cfg.stations,
+    nodes: [],
+    spawns: [], // ZERO monsters inside any Kingdom Capital!
+    chests: [],
+    traps: [],
+    props: baseProps,
+  };
+}
+
+interface FiefConfig {
+  id: ZoneId;
+  borderTile: TileKind;
+  towerColor: string;
+  manorColor: string;
+  shopKind: 'shop_market' | 'shop_alchemy' | 'shop_forge';
+  stationKind: 'market' | 'alchemist' | 'blacksmith';
+  stationLabel: string;
+  portals: ZonePortal[];
+}
+
+function buildFiefMap(cfg: FiefConfig): ZoneMapData {
+  const tiles = createEmptyGrid('ground');
+  addBorder(tiles, cfg.borderTile);
+
+  if (cfg.borderTile === 'water') {
+    drawRect(tiles, 2, 52, 84, 5, 'water');
+  }
+
+  // Walled Noble Fief Estate (c=10..77, r=7..50)
+  drawRect(tiles, 10, 7, 68, 44, 'floor');
+  drawCityRamparts(tiles, 10, 7, 68, 44, { north: 42, south: 42, west: 27, east: 27 });
+
+  // Central Carriage Boulevard & Estate Roads
+  drawRect(tiles, 1, 27, 86, 5, 'path');
+  drawRect(tiles, 42, 1, 4, 56, 'path');
+  if (cfg.borderTile === 'water') {
+    drawRect(tiles, 42, 50, 4, 7, 'bridge');
+  }
+
+  // Grand Noble Manor Keep (c=39..48, r=10..13)
+  placeBuildingFootprint(tiles, 39, 10, 10, 4);
+  // Lady/Chancellor Residence & Estate Shop
+  placeBuildingFootprint(tiles, 24, 14, 5, 3);
+  placeBuildingFootprint(tiles, 56, 17, 5, 3);
+  placeBuildingFootprint(tiles, 18, 36, 4, 3);
+  placeBuildingFootprint(tiles, 64, 36, 4, 3);
+  placeBuildingFootprint(tiles, 10, 7, 2, 2);
+  placeBuildingFootprint(tiles, 76, 7, 2, 2);
+
+  if (cfg.borderTile === 'tree') {
+    scatterTrees(tiles, [[4, 8], [6, 44], [82, 9], [83, 45]]);
+  }
+
+  return {
+    id: cfg.id,
+    tiles,
+    portals: cfg.portals,
+    stations: [
+      { id: `${cfg.id}_station`, x: 58, y: 21, kind: cfg.stationKind, label: cfg.stationLabel },
+      { id: `${cfg.id}_market`, x: 34, y: 24, kind: 'market', label: 'Estate Tariff Exchange' },
+      { id: `${cfg.id}_waystone`, x: 44, y: 34, kind: 'waystone', label: 'Estate Waystone' },
+    ],
+    nodes: [],
+    spawns: [], // ZERO monsters inside Noble Estates!
+    chests: [],
+    traps: [],
+    props: [
+      { x: 10, y: 7, kind: 'castle_tower', color: cfg.towerColor },
+      { x: 76, y: 7, kind: 'castle_tower', color: cfg.towerColor },
+      { x: 40, y: 10, kind: 'house_manor', color: cfg.manorColor },
+      { x: 46, y: 10, kind: 'house_manor', color: cfg.manorColor },
+      { x: 24, y: 14, kind: 'house_manor', color: cfg.towerColor },
+      { x: 56, y: 17, kind: cfg.shopKind, color: cfg.towerColor },
+      { x: 18, y: 36, kind: 'house_cottage', color: '#92400e' },
+      { x: 64, y: 36, kind: 'house_cottage', color: '#78350f' },
+      { x: 26, y: 40, kind: 'crops' },
+      { x: 28, y: 40, kind: 'crops' },
+      { x: 58, y: 40, kind: 'crops' },
+      { x: 43, y: 23, kind: 'fountain' },
+      { x: 26, y: 26, kind: 'lamp' },
+      { x: 60, y: 26, kind: 'lamp' },
+      { x: 41, y: 40, kind: 'lamp' },
+      { x: 46, y: 40, kind: 'lamp' },
+    ],
+  };
+}
+
+interface ForestConfig {
+  id: ZoneId;
+  borderTile: TileKind;
+  biomeRiver?: TileKind;
+  villageColor: string;
+  portals: ZonePortal[];
+  nodes: ResourceNodeDef[];
+  spawns: EnemySpawnDef[];
+  chests: ZoneChestDef[];
+  extraProps?: ZonePropDef[];
+  trees: [number, number][];
+}
+
+function buildForestMap(cfg: ForestConfig): ZoneMapData {
+  const tiles = createEmptyGrid('ground');
+  addBorder(tiles, cfg.borderTile);
+
+  // Winding overland wilderness trails linking N, S, W, E, SE dungeon & NE chasm
+  drawRect(tiles, 42, 1, 4, 56, 'path');
+  drawRect(tiles, 1, 27, 86, 4, 'path');
+  // SE Dungeon Cave Road & NE Clearing Road
+  drawRect(tiles, 44, 44, 32, 3, 'path');
+  drawRect(tiles, 72, 10, 4, 39, 'path');
+  drawRect(tiles, 44, 11, 30, 3, 'path');
+
+  // Optional River / Lava Channel cleanly bridged on roads
+  if (cfg.biomeRiver) {
+    drawRect(tiles, 56, 4, 3, 50, cfg.biomeRiver);
+    drawRect(tiles, 55, 27, 5, 4, 'bridge');
+    drawRect(tiles, 55, 44, 5, 3, 'bridge');
+    drawRect(tiles, 55, 11, 5, 3, 'bridge');
+  }
+
+  // === SAFE PALISADED BORDER VILLAGE CORNER (NW: c=10..29, r=10..25, ZERO monsters inside!) ===
+  drawRect(tiles, 10, 10, 20, 16, 'floor');
+  drawCityRamparts(tiles, 10, 10, 20, 16, { south: 18, east: 18 });
+  drawRect(tiles, 18, 25, 4, 3, 'path'); // connects south to main EW road
+  drawRect(tiles, 29, 18, 14, 3, 'path'); // connects east to main NS road
+
+  // Village Market Building & Inn Cottage inside safe hamlet
+  placeBuildingFootprint(tiles, 13, 12, 4, 3);
+  placeBuildingFootprint(tiles, 22, 12, 4, 3);
+
+  scatterTrees(tiles, cfg.trees);
+
+  return {
+    id: cfg.id,
+    tiles,
+    portals: cfg.portals,
+    stations: [
+      { id: `${cfg.id}_mkt`, x: 18, y: 19, kind: 'market', label: 'Village Material Market' },
+      { id: `${cfg.id}_way`, x: 23, y: 19, kind: 'waystone', label: 'Village Atlas Stone' },
+    ],
+    nodes: cfg.nodes,
+    spawns: cfg.spawns,
+    chests: cfg.chests,
+    traps: [],
+    props: [
+      { x: 13, y: 12, kind: 'shop_market', color: cfg.villageColor },
+      { x: 22, y: 12, kind: 'shop_tavern', color: '#92400e' },
+      { x: 10, y: 10, kind: 'castle_tower', color: cfg.villageColor },
+      { x: 28, y: 10, kind: 'castle_tower', color: cfg.villageColor },
+      { x: 16, y: 22, kind: 'lamp' },
+      { x: 24, y: 22, kind: 'lamp' },
+      { x: 28, y: 17, kind: 'lamp' },
+      { x: 28, y: 21, kind: 'lamp' },
+      { x: 16, y: 17, kind: 'well' },
+      ...(cfg.extraProps || []),
+    ],
+  };
+}
+
 const zoneCache = new Map<ZoneId, ZoneMapData>();
 
 export function getZoneMap(zoneId: ZoneId): ZoneMapData {
@@ -178,795 +475,717 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
   let map: ZoneMapData;
 
   if (zoneId === 'solgard') {
-    const tiles = createEmptyGrid('ground');
-    addBorder(tiles, 'tree');
-
-    // === WALLED ROYAL CAPITAL OF SOLGARD (Safe City: x 11..52, y 3..31) ===
-    drawRect(tiles, 11, 3, 42, 29, 'floor');
-    drawCityRamparts(tiles, 11, 3, 42, 29, { north: 30, south: 30, west: 20, east: 20 });
-
-    // Main Boulevards
-    drawRect(tiles, 30, 1, 4, 42, 'path');
-    drawRect(tiles, 2, 20, 60, 4, 'path');
-
-    // Royal Palace Keep (North Center, leaving courtyard corridor at y=4 behind North Gate)
-    drawWalledRoom(tiles, 23, 5, 18, 9, 'floor', 'south');
-    drawRect(tiles, 21, 4, 22, 1, 'path');
-    drawRect(tiles, 21, 4, 2, 14, 'path');
-    drawRect(tiles, 41, 4, 2, 14, 'path');
-    drawRect(tiles, 29, 6, 6, 7, 'carpet');
-    drawRect(tiles, 27, 6, 10, 3, 'carpet');
-
-    // West Noble Quarter, Manors & Celestial Arcane Emporium
-    drawRect(tiles, 13, 5, 9, 13, 'floor');
-    drawRect(tiles, 13, 18, 9, 2, 'path');
-    placeBuildingFootprint(tiles, 13, 6, 3, 2); // Noble Manor 1
-    placeBuildingFootprint(tiles, 18, 6, 3, 2); // Noble Manor 2
-    placeBuildingFootprint(tiles, 14, 13, 3, 2); // Celestial Arcane Emporium
-
-    // Central Grand Market Plaza & Shops
-    drawRect(tiles, 23, 15, 18, 13, 'floor');
-    drawRect(tiles, 31, 19, 2, 2, 'water'); // Fountain
-    placeBuildingFootprint(tiles, 23, 17, 3, 2); // Grand Bazaar Shop
-    placeBuildingFootprint(tiles, 24, 25, 3, 2); // Sunleaf Apothecary Shop
-    placeBuildingFootprint(tiles, 37, 25, 3, 2); // Royal Forge & Armory Shop
-
-    // Inner Commoner Housing Ward & Golden Griffin Tavern
-    drawRect(tiles, 13, 24, 9, 6, 'path');
-    placeBuildingFootprint(tiles, 14, 24, 2, 2); // Commoner House 1
-    placeBuildingFootprint(tiles, 18, 24, 2, 2); // Commoner House 2
-    drawRect(tiles, 42, 24, 9, 6, 'path');
-    placeBuildingFootprint(tiles, 42, 24, 3, 2); // Golden Griffin Tavern
-    placeBuildingFootprint(tiles, 47, 24, 2, 2); // Commoner House 4
-
-    // East Homestead & Guild Stronghold Terrace + Swordmaster Yard
-    drawRect(tiles, 42, 5, 9, 13, 'floor');
-    placeBuildingFootprint(tiles, 43, 6, 3, 2); // Homestead Manor
-    placeBuildingFootprint(tiles, 48, 6, 2, 2); // Guild Keep Tower
-
-    // City Wall Corner Watchtowers
-    placeBuildingFootprint(tiles, 11, 3, 2, 2);
-    placeBuildingFootprint(tiles, 51, 3, 2, 2);
-    placeBuildingFootprint(tiles, 11, 30, 2, 2);
-    placeBuildingFootprint(tiles, 51, 30, 2, 2);
-
-    // === OUTER BORDERLANDS & BORDER FARMING VILLAGES (Outside Walls!) ===
-    // South Border Village Farms (y 33..41)
-    drawRect(tiles, 10, 34, 42, 6, 'path');
-    placeBuildingFootprint(tiles, 18, 34, 2, 2); // Border Farm Cottage 1
-    placeBuildingFootprint(tiles, 42, 34, 2, 2); // Border Farm Cottage 2
-    // West River Moat & Bridge
-    drawRect(tiles, 7, 4, 2, 34, 'water');
-    drawRect(tiles, 7, 20, 2, 4, 'bridge');
-    // East Border Outpost
-    drawRect(tiles, 54, 12, 6, 26, 'path');
-    placeBuildingFootprint(tiles, 55, 13, 2, 2); // Border Forester House
-
-    scatterTrees(tiles, [
-      [3, 7], [5, 14], [4, 29], [5, 37], [59, 6], [60, 17], [60, 28], [58, 35], [26, 40], [38, 40],
-    ]);
-
-    map = {
+    map = buildCapitalMap({
       id: 'solgard',
-      tiles,
+      borderTile: 'tree',
+      bannerColor: '#dc2626',
+      wallTowerColor: '#dc2626',
+      palaceZone: 'palace_solgard',
+      palaceLabel: 'Enter Solgard Crown Palace',
+      palaceColor: '#fbbf24',
       portals: [
-        { x: 2, y: 22, targetZone: 'verdant', targetX: 58, targetY: 22, label: 'West Road: Verdant Reach', color: '#34d399' },
-        { x: 31, y: 1, targetZone: 'ironpeak', targetX: 32, targetY: 40, label: 'North Road: Ironpeak Citadel', color: '#94a3b8' },
-        { x: 31, y: 42, targetZone: 'aurelia', targetX: 32, targetY: 4, label: 'South Road: Port Aurelia', color: '#38bdf8' },
-        { x: 61, y: 22, targetZone: 'ashen', targetX: 4, targetY: 22, label: 'East Road: Ashen Wastes', color: '#fb7185' },
-        { x: 44, y: 10, targetZone: 'housing', targetX: 32, targetY: 33, label: 'Enter Your Homestead', color: '#f59e0b' },
-        { x: 49, y: 10, targetZone: 'guild_castle', targetX: 32, targetY: 36, label: 'Enter Guild Castle', color: '#a78bfa' },
-        { x: 10, y: 39, targetZone: 'dungeon_warren', targetX: 32, targetY: 37, label: 'Dungeon: Goblin Warren', color: '#ef4444' },
+        { x: 4, y: 28, targetZone: 'fief_montfort', targetX: 80, targetY: 28, label: 'West Road: Duchy of Montfort', color: '#eab308' },
+        { x: 44, y: 3, targetZone: 'forest_ironpass', targetX: 44, targetY: 51, label: 'North Road: Ironpass Ridge & Cragwatch', color: '#94a3b8' },
+        { x: 44, y: 54, targetZone: 'forest_solgard', targetX: 44, targetY: 6, label: 'South Road: Heartland Woods & Oakhaven', color: '#22c55e' },
+        { x: 83, y: 28, targetZone: 'forest_ashen_wastes', targetX: 7, targetY: 28, label: 'East Road: Cinderbrook & Ashwood', color: '#fb7185' },
+        { x: 69, y: 28, targetZone: 'housing', targetX: 44, targetY: 46, label: 'Enter Your Homestead', color: '#f59e0b' },
+        { x: 69, y: 17, targetZone: 'guild_castle', targetX: 44, targetY: 46, label: 'Enter Guild Castle', color: '#a78bfa' },
       ],
       stations: [
-        { id: 'sol_market', x: 24, y: 20, kind: 'market', label: 'Solgard Grand Market' },
-        { id: 'sol_smith', x: 38, y: 24, kind: 'blacksmith', label: 'Royal Forge Anvil' },
-        { id: 'sol_alch', x: 25, y: 24, kind: 'alchemist', label: 'Apothecary Cauldron' },
-        { id: 'sol_waystone', x: 32, y: 16, kind: 'waystone', label: 'Kingdom Waystone' },
+        { id: 'sol_alch', x: 27, y: 25, kind: 'alchemist', label: 'Apothecary Cauldron' },
+        { id: 'sol_market', x: 28, y: 35, kind: 'market', label: 'Solgard Grand Market' },
+        { id: 'sol_smith', x: 58, y: 35, kind: 'blacksmith', label: 'Royal Forge Anvil' },
+        { id: 'sol_waystone', x: 44, y: 29, kind: 'waystone', label: 'Kingdom Atlas Stone' },
+        { id: 'sol_home_board', x: 67, y: 30, kind: 'housing_board', label: 'Homestead Charter' },
+        { id: 'sol_guild_board', x: 67, y: 19, kind: 'guild_board', label: 'Guild Keep Charter' },
       ],
-      nodes: [
-        { id: 'sol_herb_1', x: 24, y: 38, itemId: 'sunleaf', kind: 'herb', label: 'Sunleaf Bush' },
-        { id: 'sol_herb_2', x: 56, y: 26, itemId: 'sunleaf', kind: 'herb', label: 'Sunleaf Bush' },
-        { id: 'sol_ore_1', x: 57, y: 10, itemId: 'copper_ore', kind: 'ore', label: 'Copper Vein' },
-        { id: 'sol_ore_2', x: 48, y: 39, itemId: 'copper_ore', kind: 'ore', label: 'Copper Vein' },
+      extraBuildings: (tiles) => {
+        placeBuildingFootprint(tiles, 68, 25, 4, 3); // Homestead Door Building
+        placeBuildingFootprint(tiles, 68, 13, 4, 3); // Guild Castle Door Building
+        drawRect(tiles, 56, 17, 15, 3, 'path');
+        drawRect(tiles, 56, 27, 15, 3, 'path');
+      },
+      extraProps: [
+        { x: 68, y: 25, kind: 'house_manor', color: '#d97706' },
+        { x: 68, y: 13, kind: 'castle_tower', color: '#7c3aed' },
+        { x: 52, y: 18, kind: 'dummy' },
+        { x: 54, y: 18, kind: 'dummy' },
       ],
-      // ALL monsters strictly OUTSIDE the Walled City (x<11 or x>52 or y>32)!
-      spawns: [
-        { templateId: 'slime', x: 22, y: 38 },
-        { templateId: 'slime', x: 39, y: 38 },
-        { templateId: 'slime', x: 46, y: 37 },
-        { templateId: 'goblin_raider', x: 14, y: 39 },
-        { templateId: 'goblin_raider', x: 57, y: 34 },
-        { templateId: 'wolf', x: 4, y: 13 },
-      ],
-      chests: [
-        {
-          id: 'chest_solgard_1',
-          x: 59,
-          y: 39,
-          tier: 'Higher',
-          gold: 160,
-          items: [{ itemId: 'greater_hp_pot', qty: 2 }, { itemId: 'iron_ore', qty: 3 }],
-          label: 'Border Woods Chest',
-        },
-      ],
-      traps: [],
-      props: [
-        // City Wall Corner Watchtowers
-        { x: 11, y: 3, kind: 'castle_tower', color: '#dc2626' },
-        { x: 51, y: 3, kind: 'castle_tower', color: '#dc2626' },
-        { x: 11, y: 30, kind: 'castle_tower', color: '#dc2626' },
-        { x: 51, y: 30, kind: 'castle_tower', color: '#dc2626' },
-        // Palace Interiors
-        { x: 30, y: 6, kind: 'throne', color: '#fbbf24' },
-        { x: 34, y: 6, kind: 'throne', color: '#fde047' },
-        { x: 25, y: 6, kind: 'banner', color: '#dc2626' },
-        { x: 38, y: 6, kind: 'banner', color: '#dc2626' },
-        { x: 27, y: 11, kind: 'pillar' },
-        { x: 36, y: 11, kind: 'pillar' },
-        // Noble Manors & Homestead Keep
-        { x: 13, y: 6, kind: 'house_manor', color: '#4338ca' },
-        { x: 18, y: 6, kind: 'house_manor', color: '#6d28d9' },
-        { x: 43, y: 6, kind: 'house_manor', color: '#d97706' },
-        { x: 48, y: 6, kind: 'castle_tower', color: '#7c3aed' },
-        // Inner Commoner Cottages, Golden Griffin Tavern & Wells
-        { x: 14, y: 24, kind: 'house_cottage', color: '#b45309' },
-        { x: 18, y: 24, kind: 'house_cottage', color: '#991b1b' },
-        { x: 42, y: 24, kind: 'shop_tavern', color: '#b45309' },
-        { x: 47, y: 24, kind: 'house_cottage', color: '#854d0e' },
-        { x: 17, y: 28, kind: 'well' },
-        { x: 45, y: 28, kind: 'well' },
-        // Real Pixel Shops, Training Dummies & Lamps
-        { x: 14, y: 13, kind: 'shop_magic', color: '#312e81' },
-        { x: 23, y: 17, kind: 'shop_market', color: '#ca8a04' },
-        { x: 24, y: 25, kind: 'shop_alchemy', color: '#10b981' },
-        { x: 37, y: 25, kind: 'shop_forge', color: '#ea580c' },
-        { x: 48, y: 15, kind: 'dummy' },
-        { x: 48, y: 17, kind: 'dummy' },
-        { x: 29, y: 15, kind: 'lamp' },
-        { x: 34, y: 15, kind: 'lamp' },
-        { x: 29, y: 29, kind: 'lamp' },
-        { x: 34, y: 29, kind: 'lamp' },
-        // Outer Border Village Cottages & Farm Crops
-        { x: 18, y: 34, kind: 'house_cottage', color: '#92400e' },
-        { x: 42, y: 34, kind: 'house_cottage', color: '#92400e' },
-        { x: 55, y: 13, kind: 'house_cottage', color: '#4d7c0f' },
-        { x: 21, y: 35, kind: 'crops' },
-        { x: 22, y: 35, kind: 'crops' },
-        { x: 39, y: 35, kind: 'crops' },
-        { x: 40, y: 35, kind: 'crops' },
-      ],
-    };
+    });
   } else if (zoneId === 'verdant') {
-    const tiles = createEmptyGrid('ground');
-    addBorder(tiles, 'tree');
-
-    // === WALLED/MOATED SYLVAN SANCTUARY (x 17..46, y 4..26) ===
-    drawRect(tiles, 16, 3, 32, 25, 'water');
-    drawRect(tiles, 17, 4, 30, 23, 'floor');
-    drawCityRamparts(tiles, 17, 4, 30, 23, { south: 30, west: 18, east: 18 });
-    // Bridges over river moat
-    drawRect(tiles, 15, 18, 3, 4, 'bridge');
-    drawRect(tiles, 46, 18, 3, 4, 'bridge');
-    drawRect(tiles, 30, 26, 4, 3, 'bridge');
-
-    drawRect(tiles, 2, 18, 60, 4, 'path');
-    drawRect(tiles, 30, 27, 4, 15, 'path');
-
-    // Sylvan Canopy Palace North & Watchtowers
-    drawWalledRoom(tiles, 23, 5, 18, 8, 'floor', 'south');
-    drawRect(tiles, 29, 6, 6, 6, 'carpet');
-    placeBuildingFootprint(tiles, 17, 4, 2, 2); // North-West Watchtower
-    placeBuildingFootprint(tiles, 45, 4, 2, 2); // North-East Watchtower
-    placeBuildingFootprint(tiles, 19, 7, 3, 2); // Elven Manor
-    placeBuildingFootprint(tiles, 42, 7, 3, 2); // Elven Manor 2
-    placeBuildingFootprint(tiles, 19, 22, 2, 2); // Elven Cottage
-    placeBuildingFootprint(tiles, 26, 16, 3, 2); // Moonwell Alchemy Shop
-    placeBuildingFootprint(tiles, 36, 23, 3, 2); // Sylvan Trade Bazaar
-    placeBuildingFootprint(tiles, 41, 12, 3, 2); // Moonwell Arcane Spire Shop
-
-    // Outer Border Herbalist Village South-West (y 29..37, x 7..16)
-    drawRect(tiles, 7, 30, 11, 7, 'path');
-    placeBuildingFootprint(tiles, 11, 29, 2, 2);
-
-    scatterTrees(tiles, [
-      [5, 6], [8, 12], [6, 38], [52, 8], [57, 13], [56, 31], [44, 34], [22, 36],
-    ]);
-
-    map = {
+    map = buildCapitalMap({
       id: 'verdant',
-      tiles,
+      borderTile: 'tree',
+      moatWater: true,
+      bannerColor: '#10b981',
+      wallTowerColor: '#10b981',
+      palaceZone: 'palace_verdant',
+      palaceLabel: 'Enter Leafcrown Royal Palace',
+      palaceColor: '#34d399',
       portals: [
-        { x: 60, y: 20, targetZone: 'solgard', targetX: 4, targetY: 22, label: 'East Road: Solgard Capital', color: '#fbbf24' },
-        { x: 32, y: 42, targetZone: 'dungeon_warren', targetX: 32, targetY: 37, label: 'Dungeon: Goblin Warren', color: '#ef4444' },
+        { x: 83, y: 28, targetZone: 'forest_whisperwood', targetX: 7, targetY: 28, label: 'East Road: Whisperwood & Birchvale', color: '#34d399' },
+        { x: 44, y: 3, targetZone: 'fief_starbough', targetX: 44, targetY: 51, label: 'North Road: Starbough Marches', color: '#10b981' },
+        { x: 44, y: 54, targetZone: 'forest_corsair_cove', targetX: 44, targetY: 6, label: 'South Road: Tidewatch Grove', color: '#38bdf8' },
       ],
       stations: [
-        { id: 'ver_alch', x: 29, y: 19, kind: 'alchemist', label: 'Moonwell Alchemy Grove' },
-        { id: 'ver_market', x: 36, y: 22, kind: 'market', label: 'Sylvan Trade Stall' },
-        { id: 'ver_waystone', x: 31, y: 22, kind: 'waystone', label: 'Verdant Waystone' },
+        { id: 'ver_alch', x: 27, y: 25, kind: 'alchemist', label: 'Moonwell Alchemy Grove' },
+        { id: 'ver_market', x: 28, y: 35, kind: 'market', label: 'Sylvan Trade Bazaar' },
+        { id: 'ver_waystone', x: 44, y: 29, kind: 'waystone', label: 'Verdant Atlas Stone' },
       ],
-      nodes: [
-        { id: 'ver_h1', x: 9, y: 8, itemId: 'moonbloom', kind: 'herb', label: 'Moonbloom Grove' },
-        { id: 'ver_h2', x: 51, y: 10, itemId: 'moonbloom', kind: 'herb', label: 'Moonbloom Grove' },
-        { id: 'ver_h3', x: 8, y: 39, itemId: 'sunleaf', kind: 'herb', label: 'Sunleaf Bush' },
-        { id: 'ver_h4', x: 51, y: 35, itemId: 'crimson_lotus', kind: 'herb', label: 'Crimson Lotus' },
-      ],
-      // ALL monsters OUTSIDE Sylvan Sanctuary walls!
-      spawns: [
-        { templateId: 'wolf', x: 9, y: 6 },
-        { templateId: 'wolf', x: 52, y: 14 },
-        { templateId: 'wolf', x: 46, y: 32 },
-        { templateId: 'wolf', x: 24, y: 37 },
-        { templateId: 'goblin_shaman', x: 39, y: 38 },
-        { templateId: 'slime', x: 56, y: 28 },
-      ],
-      chests: [
-        {
-          id: 'chest_verdant_1',
-          x: 56,
-          y: 7,
-          tier: 'Higher',
-          gold: 210,
-          items: [{ itemId: 'moonbloom', qty: 4 }, { itemId: 'gift_bouquet', qty: 1 }],
-          label: 'Sylvan Glade Chest',
-        },
-      ],
-      traps: [],
-      props: [
-        { x: 17, y: 4, kind: 'castle_tower', color: '#10b981' },
-        { x: 45, y: 4, kind: 'castle_tower', color: '#10b981' },
-        { x: 30, y: 6, kind: 'throne', color: '#34d399' },
-        { x: 34, y: 6, kind: 'throne', color: '#a7f3d0' },
-        { x: 25, y: 6, kind: 'banner', color: '#10b981' },
-        { x: 38, y: 6, kind: 'banner', color: '#10b981' },
-        { x: 19, y: 7, kind: 'house_manor', color: '#047857' },
-        { x: 42, y: 7, kind: 'house_manor', color: '#0f766e' },
-        { x: 19, y: 22, kind: 'house_cottage', color: '#065f46' },
-        { x: 11, y: 29, kind: 'house_cottage', color: '#3f6212' },
-        { x: 14, y: 31, kind: 'crops' },
-        { x: 26, y: 16, kind: 'shop_alchemy', color: '#059669' },
-        { x: 36, y: 23, kind: 'shop_market', color: '#0d9488' },
-        { x: 41, y: 12, kind: 'shop_magic', color: '#0f766e' },
-      ],
-    };
+    });
   } else if (zoneId === 'ironpeak') {
-    const tiles = createEmptyGrid('ground');
-    addBorder(tiles, 'wall');
-
-    // === WALLED DWARVEN BASTION (x 15..48, y 3..28) ===
-    drawRect(tiles, 15, 3, 34, 26, 'floor');
-    drawCityRamparts(tiles, 15, 3, 34, 26, { south: 30, west: 18, east: 18 });
-
-    drawRect(tiles, 30, 14, 4, 28, 'path');
-    drawRect(tiles, 4, 18, 56, 4, 'path');
-
-    // Dwarven Runestone Throne Hall North
-    drawWalledRoom(tiles, 23, 4, 18, 9, 'floor', 'south');
-    drawRect(tiles, 29, 5, 6, 7, 'carpet');
-    placeBuildingFootprint(tiles, 18, 6, 3, 2); // Dwarven Guild Manor
-    placeBuildingFootprint(tiles, 43, 6, 3, 2); // Dwarven Thane Vault
-    placeBuildingFootprint(tiles, 18, 23, 2, 2); // Dwarven Stone House
-    placeBuildingFootprint(tiles, 44, 23, 2, 2); // Dwarven Stone House 2
-    placeBuildingFootprint(tiles, 27, 14, 3, 2); // Dwarven Runeforge Shop
-    placeBuildingFootprint(tiles, 36, 23, 3, 2); // Ironpeak Exchange Shop
-
-    // Watchtowers
-    placeBuildingFootprint(tiles, 15, 3, 2, 2);
-    placeBuildingFootprint(tiles, 47, 3, 2, 2);
-    placeBuildingFootprint(tiles, 15, 27, 2, 2);
-    placeBuildingFootprint(tiles, 47, 27, 2, 2);
-
-    // Outer Border Quarry Village West (y 29..36, x 6..13)
-    drawRect(tiles, 6, 30, 9, 6, 'path');
-    placeBuildingFootprint(tiles, 8, 29, 2, 2);
-
-    map = {
+    map = buildCapitalMap({
       id: 'ironpeak',
-      tiles,
+      borderTile: 'wall',
+      bannerColor: '#d97706',
+      wallTowerColor: '#d97706',
+      palaceZone: 'palace_ironpeak',
+      palaceLabel: 'Enter Ironpeak High Palace',
+      palaceColor: '#f59e0b',
       portals: [
-        { x: 32, y: 42, targetZone: 'solgard', targetX: 31, targetY: 2, label: 'South Road: Solgard Capital', color: '#fbbf24' },
+        { x: 44, y: 3, targetZone: 'kingdom_frostwatch', targetX: 44, targetY: 51, label: 'North Pass: Frostwatch Kingdom', color: '#38bdf8' },
+        { x: 83, y: 28, targetZone: 'fief_goldvein', targetX: 7, targetY: 28, label: 'East Road: Goldvein Barony', color: '#fbbf24' },
+        { x: 44, y: 54, targetZone: 'forest_ironpass', targetX: 44, targetY: 6, label: 'South Pass: Ironpass Ridge', color: '#94a3b8' },
       ],
       stations: [
-        { id: 'iron_smith', x: 29, y: 17, kind: 'blacksmith', label: 'Dwarven Runeforge' },
-        { id: 'iron_market', x: 36, y: 22, kind: 'market', label: 'Ironpeak Exchange' },
-        { id: 'iron_waystone', x: 27, y: 22, kind: 'waystone', label: 'Ironpeak Waystone' },
+        { id: 'iron_market', x: 28, y: 35, kind: 'market', label: 'Ironpeak Exchange' },
+        { id: 'iron_smith', x: 58, y: 35, kind: 'blacksmith', label: 'Dwarven Runeforge' },
+        { id: 'iron_waystone', x: 44, y: 29, kind: 'waystone', label: 'Ironpeak Atlas Stone' },
       ],
-      nodes: [
-        { id: 'iron_o1', x: 7, y: 6, itemId: 'iron_ore', kind: 'ore', label: 'Iron Vein' },
-        { id: 'iron_o2', x: 56, y: 6, itemId: 'iron_ore', kind: 'ore', label: 'Iron Vein' },
-        { id: 'iron_o3', x: 8, y: 39, itemId: 'mythril_ore', kind: 'ore', label: 'Mythril Seam' },
-        { id: 'iron_o4', x: 56, y: 38, itemId: 'mythril_ore', kind: 'ore', label: 'Mythril Seam' },
+      extraProps: [
+        { x: 39, y: 15, kind: 'brazier', color: '#f97316' },
+        { x: 48, y: 15, kind: 'brazier', color: '#f97316' },
       ],
-      // ALL Golems/Shamans OUTSIDE the Dwarven Bastion walls!
-      spawns: [
-        { templateId: 'golem', x: 8, y: 10 },
-        { templateId: 'golem', x: 55, y: 12 },
-        { templateId: 'golem', x: 54, y: 32 },
-        { templateId: 'golem', x: 22, y: 37 },
-        { templateId: 'goblin_shaman', x: 43, y: 37 },
-      ],
-      chests: [
-        {
-          id: 'chest_ironpeak_1',
-          x: 7,
-          y: 13,
-          tier: 'Epic',
-          gold: 320,
-          items: [{ itemId: 'mythril_ore', qty: 3 }, { itemId: 'higher_warden_mail', qty: 1 }],
-          label: 'Outer Mine Chest',
-        },
-      ],
-      traps: [],
-      props: [
-        { x: 15, y: 3, kind: 'castle_tower', color: '#d97706' },
-        { x: 47, y: 3, kind: 'castle_tower', color: '#d97706' },
-        { x: 15, y: 27, kind: 'castle_tower', color: '#d97706' },
-        { x: 47, y: 27, kind: 'castle_tower', color: '#d97706' },
-        { x: 30, y: 5, kind: 'throne', color: '#f59e0b' },
-        { x: 34, y: 5, kind: 'throne', color: '#fbbf24' },
-        { x: 25, y: 6, kind: 'brazier', color: '#f97316' },
-        { x: 38, y: 6, kind: 'brazier', color: '#f97316' },
-        { x: 18, y: 6, kind: 'house_manor', color: '#b45309' },
-        { x: 43, y: 6, kind: 'house_manor', color: '#1d4ed8' },
-        { x: 18, y: 23, kind: 'house_cottage', color: '#57534e' },
-        { x: 44, y: 23, kind: 'house_cottage', color: '#57534e' },
-        { x: 8, y: 29, kind: 'house_cottage', color: '#78350f' },
-        { x: 27, y: 14, kind: 'shop_forge', color: '#b45309' },
-        { x: 36, y: 23, kind: 'shop_market', color: '#d97706' },
-        { x: 20, y: 15, kind: 'dummy' },
-        { x: 20, y: 17, kind: 'dummy' },
-      ],
-    };
+    });
   } else if (zoneId === 'aurelia') {
-    const tiles = createEmptyGrid('ground');
-    addBorder(tiles, 'water');
-    drawRect(tiles, 3, 2, 58, 35, 'ground');
-    drawRect(tiles, 2, 36, 60, 7, 'water');
-    drawRect(tiles, 13, 36, 4, 6, 'bridge');
-    drawRect(tiles, 30, 36, 4, 6, 'bridge');
-
-    // === WALLED PORT CITY OF AURELIA (x 11..44, y 4..32) ===
-    drawRect(tiles, 11, 4, 34, 29, 'floor');
-    drawCityRamparts(tiles, 11, 4, 34, 29, { north: 30, south: 30, west: 20, east: 20 });
-
-    drawRect(tiles, 30, 2, 4, 34, 'path');
-    drawRect(tiles, 4, 20, 56, 4, 'path');
-
-    // Doge's Marble Palace North-West inside walls + Corner Watchtowers
-    drawWalledRoom(tiles, 13, 5, 13, 10, 'floor', 'south');
-    drawRect(tiles, 16, 6, 7, 7, 'carpet');
-    placeBuildingFootprint(tiles, 11, 4, 2, 2);
-    placeBuildingFootprint(tiles, 43, 4, 2, 2);
-    placeBuildingFootprint(tiles, 11, 31, 2, 2);
-    placeBuildingFootprint(tiles, 43, 31, 2, 2);
-    placeBuildingFootprint(tiles, 36, 6, 3, 2); // Merchant Guildhouse
-    placeBuildingFootprint(tiles, 14, 26, 2, 2); // Sailor Cottage
-    placeBuildingFootprint(tiles, 35, 24, 3, 2); // Harbor Market Shop
-    placeBuildingFootprint(tiles, 25, 25, 3, 2); // Harbor Apothecary Shop
-    placeBuildingFootprint(tiles, 39, 15, 3, 2); // Harbor Tavern
-
-    // West Dock Border Village
-    drawRect(tiles, 4, 28, 7, 6, 'path');
-    placeBuildingFootprint(tiles, 6, 28, 2, 2);
-
-    map = {
+    map = buildCapitalMap({
       id: 'aurelia',
-      tiles,
+      borderTile: 'water',
+      southHarbor: true,
+      bannerColor: '#0284c7',
+      wallTowerColor: '#0284c7',
+      palaceZone: 'palace_aurelia',
+      palaceLabel: "Enter Doge's Marble Palazzo",
+      palaceColor: '#38bdf8',
       portals: [
-        { x: 32, y: 2, targetZone: 'solgard', targetX: 31, targetY: 39, label: 'North Road: Solgard Capital', color: '#fbbf24' },
-        { x: 59, y: 22, targetZone: 'dungeon_crypt', targetX: 32, targetY: 37, label: 'Dungeon: Sunken Crypt', color: '#a78bfa' },
+        { x: 44, y: 3, targetZone: 'forest_solgard', targetX: 44, targetY: 51, label: 'North Road: Heartland Woods', color: '#22c55e' },
+        { x: 4, y: 28, targetZone: 'fief_devries', targetX: 80, targetY: 28, label: 'West Coast: Duchy of De Vries', color: '#0ea5e9' },
+        { x: 44, y: 54, targetZone: 'kingdom_sunspire', targetX: 44, targetY: 6, label: 'South Highway: Sunspire Emirate', color: '#f59e0b' },
       ],
       stations: [
-        { id: 'aur_market', x: 30, y: 19, kind: 'market', label: 'Aurelian Harbor Market' },
-        { id: 'aur_alch', x: 26, y: 24, kind: 'alchemist', label: 'Harbor Apothecary' },
-        { id: 'aur_waystone', x: 37, y: 19, kind: 'waystone', label: 'Aurelia Waystone' },
+        { id: 'aur_alch', x: 27, y: 25, kind: 'alchemist', label: 'Harbor Apothecary' },
+        { id: 'aur_market', x: 28, y: 35, kind: 'market', label: 'Aurelian Harbor Market' },
+        { id: 'aur_waystone', x: 44, y: 29, kind: 'waystone', label: 'Aurelia Atlas Stone' },
       ],
-      nodes: [
-        { id: 'aur_h1', x: 6, y: 16, itemId: 'sunleaf', kind: 'herb', label: 'Coastal Herb' },
-        { id: 'aur_h2', x: 50, y: 7, itemId: 'moonbloom', kind: 'herb', label: 'Tidepetal' },
-        { id: 'aur_h3', x: 54, y: 31, itemId: 'crimson_lotus', kind: 'herb', label: 'Sea Lotus' },
-      ],
-      // ALL Corsairs OUTSIDE the East Harbor Wall (x >= 47)!
-      spawns: [
-        { templateId: 'corsair', x: 48, y: 11 },
-        { templateId: 'corsair_gunner', x: 54, y: 14 },
-        { templateId: 'corsair', x: 49, y: 29 },
-        { templateId: 'corsair_gunner', x: 55, y: 32 },
-        { templateId: 'corsair', x: 53, y: 25 },
-      ],
-      chests: [
-        {
-          id: 'chest_aurelia_1',
-          x: 56,
-          y: 7,
-          tier: 'Epic',
-          gold: 380,
-          items: [{ itemId: 'trade_silk', qty: 2 }, { itemId: 'gift_wine', qty: 1 }],
-          label: 'Smuggler Cove Chest',
-        },
-      ],
-      traps: [],
-      props: [
-        { x: 11, y: 4, kind: 'castle_tower', color: '#0284c7' },
-        { x: 43, y: 4, kind: 'castle_tower', color: '#0284c7' },
-        { x: 11, y: 31, kind: 'castle_tower', color: '#0284c7' },
-        { x: 43, y: 31, kind: 'castle_tower', color: '#0284c7' },
-        { x: 17, y: 6, kind: 'throne', color: '#0284c7' },
-        { x: 36, y: 6, kind: 'house_manor', color: '#0369a1' },
-        { x: 14, y: 26, kind: 'house_cottage', color: '#0ea5e9' },
-        { x: 6, y: 28, kind: 'house_cottage', color: '#78350f' },
-        { x: 35, y: 24, kind: 'shop_market', color: '#0284c7' },
-        { x: 25, y: 25, kind: 'shop_alchemy', color: '#0ea5e9' },
-        { x: 39, y: 15, kind: 'shop_tavern', color: '#0369a1' },
-      ],
-    };
+    });
   } else if (zoneId === 'ashen') {
-    const tiles = createEmptyGrid('ground');
-    addBorder(tiles, 'lava');
-
-    // === WALLED DRAKARI OBSIDIAN CITADEL (x 12..40, y 5..27) ===
-    drawRect(tiles, 12, 5, 29, 23, 'floor');
-    drawCityRamparts(tiles, 12, 5, 29, 23, { north: 30, south: 24, west: 20, east: 20 });
-
-    drawRect(tiles, 2, 20, 60, 4, 'path');
-    drawRect(tiles, 30, 3, 4, 20, 'path');
-    drawRect(tiles, 44, 6, 4, 32, 'lava');
-    drawRect(tiles, 43, 20, 6, 4, 'bridge');
-    drawRect(tiles, 6, 30, 14, 4, 'lava');
-    drawRect(tiles, 12, 29, 3, 6, 'bridge');
-
-    // Obsidian Throne Court inside Citadel + Watchtowers
-    drawWalledRoom(tiles, 15, 6, 14, 9, 'floor', 'south');
-    drawRect(tiles, 19, 7, 6, 6, 'carpet');
-    placeBuildingFootprint(tiles, 12, 5, 2, 2);
-    placeBuildingFootprint(tiles, 39, 5, 2, 2);
-    placeBuildingFootprint(tiles, 14, 22, 2, 2); // Drakari Forge Cottage
-    placeBuildingFootprint(tiles, 26, 15, 3, 2); // Ashen Relic Bazaar
-    placeBuildingFootprint(tiles, 35, 14, 3, 2); // Astral Rift Emporium
+    map = buildCapitalMap({
+      id: 'ashen',
+      borderTile: 'lava',
+      eastLavaMoat: true,
+      bannerColor: '#dc2626',
+      wallTowerColor: '#991b1b',
+      palaceZone: 'palace_ashen',
+      palaceLabel: 'Enter Obsidian Overlord Keep',
+      palaceColor: '#ef4444',
+      portals: [
+        { x: 4, y: 28, targetZone: 'forest_ashen_wastes', targetX: 80, targetY: 28, label: 'West Road: Cinderbrook Ashwood', color: '#fb7185' },
+        { x: 83, y: 28, targetZone: 'fief_valerius', targetX: 7, targetY: 28, label: 'East Bridge: March of Valerius', color: '#fb7185' },
+      ],
+      stations: [
+        { id: 'ash_market', x: 28, y: 35, kind: 'market', label: 'Ashen Relic Trader' },
+        { id: 'ash_smith', x: 58, y: 35, kind: 'blacksmith', label: 'Obsidian Rift Forge' },
+        { id: 'ash_waystone', x: 44, y: 29, kind: 'waystone', label: 'Ashen Atlas Stone' },
+      ],
+      extraProps: [
+        { x: 39, y: 15, kind: 'brazier', color: '#f97316' },
+        { x: 48, y: 15, kind: 'brazier', color: '#f97316' },
+      ],
+    });
+  } else if (zoneId === 'kingdom_frostwatch') {
+    map = buildCapitalMap({
+      id: 'kingdom_frostwatch',
+      borderTile: 'tree',
+      bannerColor: '#0284c7',
+      wallTowerColor: '#38bdf8',
+      palaceZone: 'palace_frostwatch',
+      palaceLabel: 'Enter Frostwatch Ice Citadel',
+      palaceColor: '#38bdf8',
+      portals: [
+        { x: 44, y: 54, targetZone: 'ironpeak', targetX: 44, targetY: 6, label: 'South Pass: Ironpeak Citadel', color: '#f59e0b' },
+      ],
+      stations: [
+        { id: 'fw_market', x: 28, y: 35, kind: 'market', label: 'Fjord Fur & Material Market' },
+        { id: 'fw_smith', x: 58, y: 35, kind: 'blacksmith', label: 'Frost-Iron Smithy' },
+        { id: 'fw_waystone', x: 44, y: 29, kind: 'waystone', label: 'Frostwatch Atlas Stone' },
+      ],
+    });
+  } else if (zoneId === 'kingdom_sunspire') {
+    map = buildCapitalMap({
+      id: 'kingdom_sunspire',
+      borderTile: 'wall',
+      bannerColor: '#d97706',
+      wallTowerColor: '#f59e0b',
+      palaceZone: 'palace_sunspire',
+      palaceLabel: 'Enter Sunspire Sapphire Palace',
+      palaceColor: '#fbbf24',
+      portals: [
+        { x: 44, y: 3, targetZone: 'aurelia', targetX: 44, targetY: 51, label: 'North Highway: Port Aurelia', color: '#38bdf8' },
+      ],
+      stations: [
+        { id: 'sun_alch', x: 27, y: 25, kind: 'alchemist', label: 'Sunspire Essence Lab' },
+        { id: 'sun_market', x: 28, y: 35, kind: 'market', label: 'Saffron & Silk Grand Bazaar' },
+        { id: 'sun_waystone', x: 44, y: 29, kind: 'waystone', label: 'Sunspire Atlas Stone' },
+      ],
+    });
+  } else if (
+    zoneId === 'palace_solgard' ||
+    zoneId === 'palace_verdant' ||
+    zoneId === 'palace_ironpeak' ||
+    zoneId === 'palace_aurelia' ||
+    zoneId === 'palace_ashen' ||
+    zoneId === 'palace_frostwatch' ||
+    zoneId === 'palace_sunspire'
+  ) {
+    const palaceMeta: Record<string, { ret: ZoneId; label: string; color: string; throne: string }> = {
+      palace_solgard: { ret: 'solgard', label: 'Exit to Solgard Capital', color: '#fbbf24', throne: '#fbbf24' },
+      palace_verdant: { ret: 'verdant', label: 'Exit to Verdant Reach', color: '#34d399', throne: '#34d399' },
+      palace_ironpeak: { ret: 'ironpeak', label: 'Exit to Ironpeak Citadel', color: '#f59e0b', throne: '#f59e0b' },
+      palace_aurelia: { ret: 'aurelia', label: 'Exit to Port Aurelia', color: '#38bdf8', throne: '#38bdf8' },
+      palace_ashen: { ret: 'ashen', label: 'Exit to Ashen Citadel', color: '#ef4444', throne: '#ef4444' },
+      palace_frostwatch: { ret: 'kingdom_frostwatch', label: 'Exit to Frostwatch City', color: '#38bdf8', throne: '#93c5fd' },
+      palace_sunspire: { ret: 'kingdom_sunspire', label: 'Exit to Sunspire City', color: '#f59e0b', throne: '#fbbf24' },
+    };
+    const pm = palaceMeta[zoneId];
+    const tiles = createEmptyGrid('wall');
+    drawRect(tiles, 12, 6, 64, 46, 'floor');
+    drawRect(tiles, 40, 9, 8, 42, 'carpet');
+    drawRect(tiles, 32, 8, 24, 7, 'carpet');
+    drawRect(tiles, 12, 26, 16, 2, 'wall');
+    drawRect(tiles, 60, 26, 16, 2, 'wall');
+    placeBuildingFootprint(tiles, 14, 9, 4, 3);
+    placeBuildingFootprint(tiles, 70, 9, 4, 3);
 
     map = {
-      id: 'ashen',
+      id: zoneId,
       tiles,
       portals: [
-        { x: 2, y: 22, targetZone: 'solgard', targetX: 59, targetY: 22, label: 'West Road: Solgard Capital', color: '#fbbf24' },
-        { x: 60, y: 22, targetZone: 'dungeon_spire', targetX: 32, targetY: 37, label: 'Dungeon: Obsidian Spire', color: '#fb7185' },
-        { x: 32, y: 3, targetZone: 'daily_raid', targetX: 32, targetY: 37, label: 'Daily Raid: Abyssal Sanctum', color: '#c084fc' },
+        { x: 44, y: 50, targetZone: pm.ret, targetX: 44, targetY: 17, label: pm.label, color: pm.color },
       ],
       stations: [
-        { id: 'ash_market', x: 29, y: 18, kind: 'market', label: 'Ashen Relic Trader' },
-        { id: 'ash_waystone', x: 36, y: 18, kind: 'waystone', label: 'Ashen Waystone' },
+        { id: `${zoneId}_way`, x: 35, y: 45, kind: 'waystone', label: 'Palace Atlas Stone' },
       ],
-      nodes: [
-        { id: 'ash_o1', x: 6, y: 26, itemId: 'obsidian_shard', kind: 'ore', label: 'Obsidian Vein' },
-        { id: 'ash_o2', x: 54, y: 10, itemId: 'obsidian_shard', kind: 'ore', label: 'Obsidian Vein' },
-        { id: 'ash_o3', x: 55, y: 33, itemId: 'astral_crystal', kind: 'ore', label: 'Astral Rift Crystal' },
-        { id: 'ash_h1', x: 52, y: 6, itemId: 'soul_dew', kind: 'herb', label: 'Soul Dew Bloom' },
-      ],
-      // ALL Drakes, Pyromancers & Wyverns OUTSIDE the Citadel Walls!
-      spawns: [
-        { templateId: 'drake', x: 9, y: 37 },
-        { templateId: 'ash_pyromancer', x: 22, y: 35 },
-        { templateId: 'drake', x: 52, y: 15 },
-        { templateId: 'ash_pyromancer', x: 54, y: 28 },
-        { templateId: 'spire_wyvern', x: 34, y: 36 },
-      ],
-      chests: [
-        {
-          id: 'chest_ashen_1',
-          x: 57,
-          y: 37,
-          tier: 'Unique',
-          gold: 640,
-          items: [{ itemId: 'astral_crystal', qty: 2 }, { itemId: 'titan_flask', qty: 1 }],
-          label: 'Riftbound Strongbox',
-        },
-        {
-          id: 'chest_ashen_2',
-          x: 7,
-          y: 38,
-          tier: 'Epic',
-          gold: 480,
-          items: [{ itemId: 'obsidian_shard', qty: 3 }, { itemId: 'soul_dew', qty: 2 }],
-          label: 'Volcanic Cache',
-        },
-      ],
+      nodes: [],
+      spawns: [],
+      chests: [],
       traps: [],
       props: [
-        { x: 12, y: 5, kind: 'castle_tower', color: '#dc2626' },
-        { x: 39, y: 5, kind: 'castle_tower', color: '#dc2626' },
-        { x: 20, y: 7, kind: 'throne', color: '#dc2626' },
-        { x: 24, y: 7, kind: 'throne', color: '#9333ea' },
-        { x: 17, y: 9, kind: 'brazier', color: '#f97316' },
-        { x: 26, y: 9, kind: 'brazier', color: '#f97316' },
-        { x: 14, y: 22, kind: 'house_cottage', color: '#7f1d1d' },
-        { x: 26, y: 15, kind: 'shop_market', color: '#9f1239' },
-        { x: 35, y: 14, kind: 'shop_magic', color: '#6b21a8' },
+        { x: 41, y: 9, kind: 'throne', color: pm.throne },
+        { x: 46, y: 9, kind: 'throne', color: pm.throne },
+        { x: 30, y: 9, kind: 'banner', color: pm.color },
+        { x: 57, y: 9, kind: 'banner', color: pm.color },
+        { x: 35, y: 16, kind: 'pillar' },
+        { x: 52, y: 16, kind: 'pillar' },
+        { x: 35, y: 26, kind: 'pillar' },
+        { x: 52, y: 26, kind: 'pillar' },
+        { x: 35, y: 36, kind: 'pillar' },
+        { x: 52, y: 36, kind: 'pillar' },
+        { x: 34, y: 10, kind: 'brazier', color: '#f97316' },
+        { x: 53, y: 10, kind: 'brazier', color: '#f97316' },
+        { x: 14, y: 9, kind: 'house_manor', color: '#334155' },
+        { x: 70, y: 9, kind: 'house_manor', color: pm.color },
       ],
     };
+  } else if (zoneId === 'fief_montfort') {
+    map = buildFiefMap({
+      id: 'fief_montfort',
+      borderTile: 'tree',
+      towerColor: '#ca8a04',
+      manorColor: '#7e22ce',
+      shopKind: 'shop_market',
+      stationKind: 'market',
+      stationLabel: 'Montfort Vintner Exchange',
+      portals: [
+        { x: 83, y: 28, targetZone: 'solgard', targetX: 7, targetY: 28, label: 'East Road: Solgard Capital', color: '#fbbf24' },
+        { x: 4, y: 28, targetZone: 'forest_whisperwood', targetX: 80, targetY: 28, label: 'West Road: Whisperwood & Birchvale', color: '#34d399' },
+      ],
+    });
+  } else if (zoneId === 'fief_starbough') {
+    map = buildFiefMap({
+      id: 'fief_starbough',
+      borderTile: 'tree',
+      towerColor: '#10b981',
+      manorColor: '#047857',
+      shopKind: 'shop_alchemy',
+      stationKind: 'alchemist',
+      stationLabel: 'Starbough Moonwell Press',
+      portals: [
+        { x: 44, y: 54, targetZone: 'verdant', targetX: 44, targetY: 6, label: 'South Road: Verdant Reach', color: '#34d399' },
+        { x: 83, y: 28, targetZone: 'forest_whisperwood', targetX: 44, targetY: 6, label: 'East Trail: Whisperwood Forest', color: '#10b981' },
+      ],
+    });
+  } else if (zoneId === 'fief_goldvein') {
+    map = buildFiefMap({
+      id: 'fief_goldvein',
+      borderTile: 'wall',
+      towerColor: '#d97706',
+      manorColor: '#b45309',
+      shopKind: 'shop_forge',
+      stationKind: 'blacksmith',
+      stationLabel: 'Goldvein Smelter Forge',
+      portals: [
+        { x: 4, y: 28, targetZone: 'ironpeak', targetX: 80, targetY: 28, label: 'West Road: Ironpeak Citadel', color: '#f59e0b' },
+        { x: 44, y: 54, targetZone: 'forest_ironpass', targetX: 80, targetY: 28, label: 'South Trail: Ironpass Ridge', color: '#94a3b8' },
+        { x: 83, y: 28, targetZone: 'forest_ashen_wastes', targetX: 44, targetY: 6, label: 'East Pass: Cinderbrook Ashwood', color: '#fb7185' },
+      ],
+    });
+  } else if (zoneId === 'fief_devries') {
+    map = buildFiefMap({
+      id: 'fief_devries',
+      borderTile: 'water',
+      towerColor: '#0284c7',
+      manorColor: '#be123c',
+      shopKind: 'shop_market',
+      stationKind: 'market',
+      stationLabel: 'De Vries Silk Exchange',
+      portals: [
+        { x: 83, y: 28, targetZone: 'aurelia', targetX: 7, targetY: 28, label: 'East Coast: Port Aurelia', color: '#38bdf8' },
+        { x: 44, y: 3, targetZone: 'forest_corsair_cove', targetX: 44, targetY: 51, label: 'North Road: Tidewatch Grove', color: '#0ea5e9' },
+      ],
+    });
+  } else if (zoneId === 'fief_valerius') {
+    map = buildFiefMap({
+      id: 'fief_valerius',
+      borderTile: 'lava',
+      towerColor: '#dc2626',
+      manorColor: '#9f1239',
+      shopKind: 'shop_forge',
+      stationKind: 'blacksmith',
+      stationLabel: 'Basalt Rift Forge',
+      portals: [
+        { x: 4, y: 28, targetZone: 'ashen', targetX: 80, targetY: 28, label: 'West Bridge: Ashen Citadel', color: '#fb7185' },
+        { x: 83, y: 28, targetZone: 'dungeon_spire', targetX: 13, targetY: 43, label: 'East Lava Arch: Obsidian Dragon Spire', color: '#ef4444' },
+      ],
+    });
+  } else if (zoneId === 'forest_solgard') {
+    map = buildForestMap({
+      id: 'forest_solgard',
+      borderTile: 'tree',
+      biomeRiver: 'water',
+      villageColor: '#65a30d',
+      portals: [
+        { x: 44, y: 3, targetZone: 'solgard', targetX: 44, targetY: 51, label: 'North Gate: Solgard Capital', color: '#fbbf24' },
+        { x: 4, y: 28, targetZone: 'forest_corsair_cove', targetX: 80, targetY: 28, label: 'West Trail: Tidewatch Grove', color: '#38bdf8' },
+        { x: 44, y: 54, targetZone: 'aurelia', targetX: 44, targetY: 6, label: 'South Highway: Port Aurelia', color: '#38bdf8' },
+        { x: 74, y: 48, targetZone: 'dungeon_warren', targetX: 14, targetY: 47, label: 'Dungeon Cavern: Goblin Warren', color: '#ef4444' },
+      ],
+      nodes: [
+        { id: 'fsol_h1', x: 35, y: 12, itemId: 'sunleaf', kind: 'herb', label: 'Wild Sunleaf' },
+        { id: 'fsol_h2', x: 18, y: 44, itemId: 'sunleaf', kind: 'herb', label: 'Meadow Sunleaf' },
+        { id: 'fsol_o1', x: 64, y: 18, itemId: 'copper_ore', kind: 'ore', label: 'Forest Copper Vein' },
+        { id: 'fsol_o2', x: 68, y: 36, itemId: 'iron_ore', kind: 'ore', label: 'Boulder Iron Seam' },
+      ],
+      spawns: [
+        { templateId: 'slime', x: 36, y: 38 },
+        { templateId: 'slime', x: 24, y: 42 },
+        { templateId: 'slime', x: 16, y: 36 },
+        { templateId: 'wolf', x: 63, y: 20 },
+        { templateId: 'wolf', x: 68, y: 14 },
+        { templateId: 'goblin_raider', x: 62, y: 36 },
+        { templateId: 'goblin_raider', x: 69, y: 42 },
+        { templateId: 'goblin_shaman', x: 64, y: 49 },
+      ],
+      chests: [
+        { id: 'chest_forest_sol1', x: 80, y: 11, tier: 'Lower', gold: 120, items: [{ itemId: 'minor_hp_pot', qty: 3 }, { itemId: 'copper_ore', qty: 4 }], label: 'Forester Supply Box' },
+        { id: 'chest_forest_sol2', x: 12, y: 49, tier: 'Higher', gold: 190, items: [{ itemId: 'greater_hp_pot', qty: 2 }, { itemId: 'iron_ore', qty: 3 }], label: 'Old Hollow Cache' },
+      ],
+      trees: [
+        [6, 6], [8, 38], [33, 6], [37, 20], [34, 48], [63, 7], [79, 20], [80, 38], [62, 52],
+      ],
+    });
+  } else if (zoneId === 'forest_whisperwood') {
+    map = buildForestMap({
+      id: 'forest_whisperwood',
+      borderTile: 'tree',
+      biomeRiver: 'water',
+      villageColor: '#059669',
+      portals: [
+        { x: 83, y: 28, targetZone: 'fief_montfort', targetX: 7, targetY: 28, label: 'East Road: Duchy of Montfort', color: '#eab308' },
+        { x: 4, y: 28, targetZone: 'verdant', targetX: 80, targetY: 28, label: 'West Road: Verdant Reach', color: '#34d399' },
+        { x: 44, y: 3, targetZone: 'fief_starbough', targetX: 80, targetY: 28, label: 'North Trail: Starbough Marches', color: '#10b981' },
+      ],
+      nodes: [
+        { id: 'fwh_h1', x: 35, y: 42, itemId: 'moonbloom', kind: 'herb', label: 'Glade Moonbloom' },
+        { id: 'fwh_h2', x: 66, y: 18, itemId: 'moonbloom', kind: 'herb', label: 'Dew Moonbloom' },
+        { id: 'fwh_h3', x: 20, y: 46, itemId: 'sunleaf', kind: 'herb', label: 'Fern Sunleaf' },
+        { id: 'fwh_o1', x: 74, y: 38, itemId: 'iron_ore', kind: 'ore', label: 'Mossy Iron Seam' },
+      ],
+      spawns: [
+        { templateId: 'slime', x: 16, y: 38 },
+        { templateId: 'wolf', x: 36, y: 38 },
+        { templateId: 'wolf', x: 64, y: 18 },
+        { templateId: 'wolf', x: 70, y: 38 },
+        { templateId: 'wolf', x: 26, y: 47 },
+        { templateId: 'goblin_raider', x: 66, y: 46 },
+        { templateId: 'goblin_shaman', x: 74, y: 48 },
+        { templateId: 'goblin_raider', x: 51, y: 17 },
+      ],
+      chests: [
+        { id: 'chest_forest_whisp1', x: 79, y: 49, tier: 'Higher', gold: 210, items: [{ itemId: 'moonbloom', qty: 4 }, { itemId: 'mana_tonic', qty: 2 }], label: 'Sylvan Cache' },
+      ],
+      trees: [
+        [7, 7], [6, 44], [34, 6], [38, 36], [64, 6], [78, 16], [80, 42], [22, 50],
+      ],
+    });
+  } else if (zoneId === 'forest_ironpass') {
+    map = buildForestMap({
+      id: 'forest_ironpass',
+      borderTile: 'wall',
+      villageColor: '#b45309',
+      portals: [
+        { x: 44, y: 54, targetZone: 'solgard', targetX: 44, targetY: 6, label: 'South Descent: Solgard Capital', color: '#fbbf24' },
+        { x: 44, y: 3, targetZone: 'ironpeak', targetX: 44, targetY: 51, label: 'North Ascent: Ironpeak Citadel', color: '#f59e0b' },
+        { x: 83, y: 28, targetZone: 'fief_goldvein', targetX: 44, targetY: 51, label: 'East Pass: Goldvein Barony', color: '#fbbf24' },
+      ],
+      nodes: [
+        { id: 'fir_o1', x: 36, y: 16, itemId: 'copper_ore', kind: 'ore', label: 'Ridge Copper Vein' },
+        { id: 'fir_o2', x: 64, y: 18, itemId: 'iron_ore', kind: 'ore', label: 'Pass Iron Seam' },
+        { id: 'fir_o3', x: 68, y: 40, itemId: 'mythril_ore', kind: 'ore', label: 'Crag Mythril Seam' },
+        { id: 'fir_o4', x: 18, y: 46, itemId: 'iron_ore', kind: 'ore', label: 'Western Quarry Ore' },
+      ],
+      spawns: [
+        { templateId: 'wolf', x: 18, y: 38 },
+        { templateId: 'goblin_raider', x: 35, y: 39 },
+        { templateId: 'goblin_shaman', x: 28, y: 46 },
+        { templateId: 'golem', x: 62, y: 16 },
+        { templateId: 'golem', x: 68, y: 38 },
+        { templateId: 'golem', x: 64, y: 48 },
+        { templateId: 'golem', x: 50, y: 20 },
+        { templateId: 'goblin_raider', x: 74, y: 44 },
+      ],
+      chests: [
+        { id: 'chest_forest_iron1', x: 78, y: 12, tier: 'Higher', gold: 280, items: [{ itemId: 'iron_ore', qty: 5 }, { itemId: 'mythril_ore', qty: 2 }], label: 'Highland Miner Chest' },
+      ],
+      trees: [
+        [6, 6], [6, 48], [34, 48], [79, 8], [80, 48],
+      ],
+    });
+  } else if (zoneId === 'forest_corsair_cove') {
+    map = buildForestMap({
+      id: 'forest_corsair_cove',
+      borderTile: 'water',
+      biomeRiver: 'water',
+      villageColor: '#0284c7',
+      portals: [
+        { x: 44, y: 3, targetZone: 'verdant', targetX: 44, targetY: 51, label: 'North Road: Verdant Reach', color: '#34d399' },
+        { x: 83, y: 28, targetZone: 'forest_solgard', targetX: 7, targetY: 28, label: 'East Trail: Heartland Woods', color: '#22c55e' },
+        { x: 44, y: 54, targetZone: 'fief_devries', targetX: 44, targetY: 6, label: 'South Road: Duchy of De Vries', color: '#0ea5e9' },
+        { x: 74, y: 48, targetZone: 'dungeon_crypt', targetX: 14, targetY: 47, label: 'Tomb Ruins: Sunken Crypt', color: '#a78bfa' },
+      ],
+      nodes: [
+        { id: 'fcc_h1', x: 35, y: 40, itemId: 'moonbloom', kind: 'herb', label: 'Coastal Moonbloom' },
+        { id: 'fcc_h2', x: 66, y: 18, itemId: 'crimson_lotus', kind: 'herb', label: 'Tidal Crimson Lotus' },
+        { id: 'fcc_o1', x: 64, y: 38, itemId: 'mythril_ore', kind: 'ore', label: 'Sea-Cave Mythril' },
+      ],
+      spawns: [
+        { templateId: 'corsair', x: 35, y: 38 },
+        { templateId: 'corsair', x: 62, y: 18 },
+        { templateId: 'corsair_gunner', x: 68, y: 21 },
+        { templateId: 'corsair', x: 63, y: 38 },
+        { templateId: 'corsair_gunner', x: 69, y: 42 },
+        { templateId: 'crypt_wraith', x: 64, y: 49 },
+        { templateId: 'wolf', x: 20, y: 44 },
+        { templateId: 'corsair_gunner', x: 52, y: 47 },
+      ],
+      chests: [
+        { id: 'chest_forest_cove1', x: 80, y: 13, tier: 'Epic', gold: 340, items: [{ itemId: 'trade_silk', qty: 2 }, { itemId: 'crimson_lotus', qty: 3 }], label: 'Tidewatch Wreck Box' },
+      ],
+      trees: [
+        [6, 7], [7, 45], [34, 7], [63, 7], [80, 18], [62, 51],
+      ],
+    });
+  } else if (zoneId === 'forest_ashen_wastes') {
+    map = buildForestMap({
+      id: 'forest_ashen_wastes',
+      borderTile: 'lava',
+      biomeRiver: 'lava',
+      villageColor: '#9f1239',
+      portals: [
+        { x: 4, y: 28, targetZone: 'solgard', targetX: 80, targetY: 28, label: 'West Road: Solgard Capital', color: '#fbbf24' },
+        { x: 44, y: 3, targetZone: 'fief_goldvein', targetX: 80, targetY: 28, label: 'North Trail: Goldvein Barony', color: '#f59e0b' },
+        { x: 83, y: 28, targetZone: 'ashen', targetX: 7, targetY: 28, label: 'East Gate: Ashen Citadel', color: '#fb7185' },
+        { x: 74, y: 48, targetZone: 'dungeon_spire', targetX: 13, targetY: 47, label: 'Spire Road: Obsidian Dragon Spire', color: '#ef4444' },
+        { x: 74, y: 12, targetZone: 'daily_raid', targetX: 14, targetY: 47, label: 'Rift Chasm: Abyssal Daily Raid', color: '#c084fc' },
+      ],
+      nodes: [
+        { id: 'fas_o1', x: 35, y: 17, itemId: 'obsidian_shard', kind: 'ore', label: 'Ashwood Obsidian Vein' },
+        { id: 'fas_o2', x: 64, y: 20, itemId: 'obsidian_shard', kind: 'ore', label: 'Cinder Obsidian Vein' },
+        { id: 'fas_o3', x: 68, y: 40, itemId: 'astral_crystal', kind: 'ore', label: 'Rift Astral Crystal' },
+        { id: 'fas_h1', x: 63, y: 38, itemId: 'soul_dew', kind: 'herb', label: 'Scorched Soul Dew' },
+      ],
+      spawns: [
+        { templateId: 'drake', x: 35, y: 38 },
+        { templateId: 'ash_pyromancer', x: 24, y: 45 },
+        { templateId: 'drake', x: 63, y: 17 },
+        { templateId: 'ash_pyromancer', x: 68, y: 21 },
+        { templateId: 'drake', x: 64, y: 37 },
+        { templateId: 'spire_wyvern', x: 68, y: 43 },
+        { templateId: 'ash_pyromancer', x: 64, y: 49 },
+        { templateId: 'spire_wyvern', x: 52, y: 48 },
+      ],
+      chests: [
+        { id: 'chest_forest_ash1', x: 80, y: 49, tier: 'Unique', gold: 520, items: [{ itemId: 'obsidian_shard', qty: 4 }, { itemId: 'titan_flask', qty: 1 }], label: 'Ashwood Legion Chest' },
+      ],
+      extraProps: [
+        { x: 70, y: 12, kind: 'brazier', color: '#a855f7' },
+        { x: 77, y: 12, kind: 'brazier', color: '#a855f7' },
+        { x: 70, y: 48, kind: 'brazier', color: '#f97316' },
+      ],
+      trees: [],
+    });
   } else if (zoneId === 'housing') {
     const tiles = createEmptyGrid('ground');
     addBorder(tiles, 'tree');
-    drawWalledRoom(tiles, 14, 8, 36, 26, 'floor', 'south');
-    drawRect(tiles, 20, 12, 24, 16, 'carpet');
-    drawRect(tiles, 30, 34, 4, 4, 'path');
+    drawWalledRoom(tiles, 20, 10, 48, 38, 'floor', 'south');
+    drawRect(tiles, 28, 15, 32, 24, 'carpet');
+    drawRect(tiles, 42, 47, 4, 5, 'path');
 
     map = {
       id: 'housing',
       tiles,
       portals: [
-        { x: 32, y: 36, targetZone: 'solgard', targetX: 44, targetY: 12, label: 'Exit to Solgard', color: '#fbbf24' },
+        { x: 44, y: 49, targetZone: 'solgard', targetX: 69, targetY: 31, label: 'Exit to Solgard', color: '#fbbf24' },
       ],
       stations: [
-        { id: 'home_board', x: 32, y: 13, kind: 'housing_board', label: 'Customize House & Furniture' },
-        { id: 'home_smith', x: 18, y: 20, kind: 'blacksmith', label: 'Home Forge' },
-        { id: 'home_alch', x: 45, y: 20, kind: 'alchemist', label: 'Home Alchemy Table' },
-        { id: 'home_way', x: 32, y: 29, kind: 'waystone', label: 'Home Waystone' },
+        { id: 'home_board', x: 44, y: 17, kind: 'housing_board', label: 'Customize House & Furniture' },
+        { id: 'home_smith', x: 25, y: 28, kind: 'blacksmith', label: 'Home Forge' },
+        { id: 'home_alch', x: 62, y: 28, kind: 'alchemist', label: 'Home Alchemy Table' },
+        { id: 'home_way', x: 44, y: 42, kind: 'waystone', label: 'Home Atlas Stone' },
       ],
       nodes: [
-        { id: 'home_h1', x: 8, y: 20, itemId: 'sunleaf', kind: 'herb', label: 'Estate Garden' },
+        { id: 'home_h1', x: 12, y: 24, itemId: 'sunleaf', kind: 'herb', label: 'Estate Herb Garden' },
+        { id: 'home_h2', x: 75, y: 24, itemId: 'moonbloom', kind: 'herb', label: 'Moonbloom Planter' },
       ],
       spawns: [],
       chests: [],
       traps: [],
       props: [
-        { x: 21, y: 12, kind: 'brazier', color: '#f59e0b' },
-        { x: 42, y: 12, kind: 'brazier', color: '#f59e0b' },
+        { x: 30, y: 15, kind: 'brazier', color: '#f59e0b' },
+        { x: 57, y: 15, kind: 'brazier', color: '#f59e0b' },
+        { x: 38, y: 12, kind: 'lamp' },
+        { x: 49, y: 12, kind: 'lamp' },
       ],
     };
   } else if (zoneId === 'guild_castle') {
     const tiles = createEmptyGrid('wall');
-    drawRect(tiles, 10, 4, 44, 36, 'floor');
-    drawRect(tiles, 22, 8, 20, 28, 'carpet');
+    drawRect(tiles, 14, 7, 60, 44, 'floor');
+    drawRect(tiles, 34, 12, 20, 34, 'carpet');
+    drawRect(tiles, 42, 49, 4, 2, 'path');
 
     map = {
       id: 'guild_castle',
       tiles,
       portals: [
-        { x: 32, y: 38, targetZone: 'solgard', targetX: 49, targetY: 12, label: 'Exit to Solgard', color: '#fbbf24' },
-        { x: 32, y: 6, targetZone: 'daily_raid', targetX: 32, targetY: 37, label: 'Enter Daily Raid Sanctum', color: '#c084fc' },
+        { x: 44, y: 49, targetZone: 'solgard', targetX: 69, targetY: 20, label: 'Exit to Solgard', color: '#fbbf24' },
       ],
       stations: [
-        { id: 'guild_board', x: 32, y: 21, kind: 'guild_board', label: 'Guild Castle War Table' },
-        { id: 'guild_raid', x: 32, y: 10, kind: 'raid_gate', label: 'Daily Raid Briefing' },
-        { id: 'guild_smith', x: 16, y: 21, kind: 'blacksmith', label: 'Guild Runeforge' },
-        { id: 'guild_alch', x: 48, y: 21, kind: 'alchemist', label: 'Guild Alchemy Lab' },
+        { id: 'guild_board', x: 44, y: 21, kind: 'guild_board', label: 'Guild Castle War Table' },
+        { id: 'guild_market', x: 34, y: 26, kind: 'market', label: 'Guild Material Exchange' },
+        { id: 'guild_smith', x: 55, y: 26, kind: 'blacksmith', label: 'Guild Runeforge' },
+        { id: 'guild_alch', x: 55, y: 34, kind: 'alchemist', label: 'Guild Alchemy Lab' },
+        { id: 'guild_raid_info', x: 44, y: 13, kind: 'raid_gate', label: 'Abyssal Raid Briefing Board' },
+        { id: 'guild_waystone', x: 44, y: 38, kind: 'waystone', label: 'Guild Atlas Stone' },
       ],
       nodes: [],
       spawns: [],
       chests: [],
       traps: [],
       props: [
-        { x: 24, y: 10, kind: 'pillar' },
-        { x: 40, y: 10, kind: 'pillar' },
-        { x: 24, y: 20, kind: 'pillar' },
-        { x: 40, y: 20, kind: 'pillar' },
-        { x: 24, y: 30, kind: 'banner', color: '#7c3aed' },
-        { x: 40, y: 30, kind: 'banner', color: '#7c3aed' },
+        { x: 35, y: 13, kind: 'pillar' },
+        { x: 52, y: 13, kind: 'pillar' },
+        { x: 35, y: 23, kind: 'pillar' },
+        { x: 52, y: 23, kind: 'pillar' },
+        { x: 35, y: 35, kind: 'banner', color: '#7c3aed' },
+        { x: 52, y: 35, kind: 'banner', color: '#7c3aed' },
+        { x: 38, y: 10, kind: 'brazier', color: '#7c3aed' },
+        { x: 49, y: 10, kind: 'brazier', color: '#7c3aed' },
       ],
     };
   } else if (zoneId === 'dungeon_warren') {
     const tiles = createEmptyGrid('wall');
-    drawRect(tiles, 25, 33, 14, 8, 'floor');
-    drawRect(tiles, 30, 26, 4, 8, 'path');
-    drawRect(tiles, 7, 19, 50, 8, 'floor');
-    drawRect(tiles, 30, 12, 4, 8, 'path');
-    drawRect(tiles, 19, 3, 26, 10, 'floor');
+    // SW Entrance Hall -> Central Hall -> East Gallery -> NE Boss Vault
+    drawRect(tiles, 6, 40, 16, 11, 'floor');
+    drawRect(tiles, 20, 42, 16, 4, 'path');
+    drawRect(tiles, 34, 24, 18, 22, 'floor');
+    drawRect(tiles, 12, 12, 18, 14, 'floor');
+    drawRect(tiles, 28, 20, 8, 5, 'path');
+    drawRect(tiles, 50, 28, 12, 4, 'path');
+    drawRect(tiles, 58, 10, 24, 24, 'floor');
+    drawRect(tiles, 62, 13, 16, 16, 'carpet');
 
     map = {
       id: 'dungeon_warren',
       tiles,
       portals: [
-        { x: 32, y: 39, targetZone: 'solgard', targetX: 10, targetY: 36, label: 'Exit Warren to Solgard', color: '#34d399' },
+        { x: 10, y: 47, targetZone: 'forest_solgard', targetX: 72, targetY: 45, label: 'Exit Warren to Heartland Woods', color: '#34d399' },
       ],
       stations: [],
       nodes: [
-        { id: 'dw_o1', x: 11, y: 25, itemId: 'iron_ore', kind: 'ore', label: 'Warren Iron Vein' },
-        { id: 'dw_o2', x: 52, y: 25, itemId: 'iron_ore', kind: 'ore', label: 'Warren Iron Vein' },
+        { id: 'dw_o1', x: 15, y: 14, itemId: 'iron_ore', kind: 'ore', label: 'Warren Iron Vein' },
+        { id: 'dw_o2', x: 48, y: 42, itemId: 'iron_ore', kind: 'ore', label: 'Deep Iron Seam' },
       ],
       spawns: [
-        { templateId: 'goblin_raider', x: 22, y: 23 },
-        { templateId: 'goblin_shaman', x: 14, y: 22 },
-        { templateId: 'goblin_raider', x: 42, y: 23 },
-        { templateId: 'goblin_shaman', x: 50, y: 22 },
-        { templateId: 'goblin_raider', x: 26, y: 10 },
-        { templateId: 'goblin_shaman', x: 38, y: 10 },
-        { templateId: 'goblin_boss', x: 32, y: 6 },
+        { templateId: 'goblin_raider', x: 38, y: 39 },
+        { templateId: 'goblin_shaman', x: 46, y: 36 },
+        { templateId: 'goblin_raider', x: 40, y: 28 },
+        { templateId: 'goblin_shaman', x: 24, y: 18 },
+        { templateId: 'goblin_raider', x: 16, y: 20 },
+        { templateId: 'goblin_raider', x: 63, y: 26 },
+        { templateId: 'goblin_shaman', x: 75, y: 26 },
+        { templateId: 'goblin_boss', x: 70, y: 18 },
       ],
       chests: [
-        {
-          id: 'chest_warren_west',
-          x: 8,
-          y: 21,
-          tier: 'Higher',
-          gold: 240,
-          items: [{ itemId: 'goblin_fang', qty: 3 }, { itemId: 'greater_hp_pot', qty: 2 }],
-          label: 'Warren Armory Chest',
-        },
-        {
-          id: 'chest_warren_east',
-          x: 55,
-          y: 21,
-          tier: 'Higher',
-          gold: 260,
-          items: [{ itemId: 'iron_ore', qty: 4 }, { itemId: 'mana_tonic', qty: 2 }],
-          label: 'Shaman Stash Chest',
-        },
+        { id: 'chest_warren_west', x: 14, y: 14, tier: 'Higher', gold: 240, items: [{ itemId: 'goblin_fang', qty: 3 }, { itemId: 'greater_hp_pot', qty: 2 }], label: 'Warren Armory Chest' },
+        { id: 'chest_warren_east', x: 77, y: 13, tier: 'Higher', gold: 280, items: [{ itemId: 'iron_ore', qty: 4 }, { itemId: 'mana_tonic', qty: 2 }], label: 'Warlord Stash Chest' },
       ],
       traps: [
-        { x: 31, y: 29, kind: 'spikes', period: 3.2, phase: 0 },
-        { x: 32, y: 29, kind: 'spikes', period: 3.2, phase: 0 },
-        { x: 18, y: 22, kind: 'spikes', period: 3.0, phase: 1.5 },
-        { x: 45, y: 22, kind: 'spikes', period: 3.0, phase: 1.5 },
-        { x: 31, y: 15, kind: 'spikes', period: 2.8, phase: 0.8 },
-        { x: 32, y: 15, kind: 'spikes', period: 2.8, phase: 0.8 },
+        { x: 28, y: 44, kind: 'spikes', period: 3.2, phase: 0 },
+        { x: 42, y: 33, kind: 'spikes', period: 3.0, phase: 1.5 },
+        { x: 56, y: 30, kind: 'spikes', period: 2.8, phase: 0.8 },
       ],
       props: [
-        { x: 22, y: 5, kind: 'brazier', color: '#84cc16' },
-        { x: 42, y: 5, kind: 'brazier', color: '#84cc16' },
+        { x: 62, y: 13, kind: 'brazier', color: '#84cc16' },
+        { x: 77, y: 13, kind: 'brazier', color: '#84cc16' },
       ],
     };
   } else if (zoneId === 'dungeon_crypt') {
     const tiles = createEmptyGrid('wall');
-    drawRect(tiles, 25, 33, 14, 8, 'floor');
-    drawRect(tiles, 30, 26, 4, 8, 'path');
-    drawRect(tiles, 7, 18, 50, 9, 'floor');
-    drawRect(tiles, 30, 12, 4, 7, 'path');
-    drawRect(tiles, 18, 3, 28, 10, 'carpet');
+    drawRect(tiles, 6, 40, 16, 11, 'floor');
+    drawRect(tiles, 20, 42, 16, 4, 'path');
+    drawRect(tiles, 34, 24, 18, 22, 'floor');
+    drawRect(tiles, 12, 12, 18, 14, 'floor');
+    drawRect(tiles, 28, 20, 8, 5, 'path');
+    drawRect(tiles, 50, 28, 12, 4, 'path');
+    drawRect(tiles, 58, 10, 24, 24, 'carpet');
 
     map = {
       id: 'dungeon_crypt',
       tiles,
       portals: [
-        { x: 32, y: 39, targetZone: 'aurelia', targetX: 57, targetY: 22, label: 'Exit Crypt to Aurelia', color: '#38bdf8' },
+        { x: 10, y: 47, targetZone: 'forest_corsair_cove', targetX: 72, targetY: 45, label: 'Exit Crypt to Tidewatch Grove', color: '#38bdf8' },
       ],
       stations: [],
       nodes: [
-        { id: 'dc_h1', x: 11, y: 25, itemId: 'crimson_lotus', kind: 'herb', label: 'Crypt Lotus' },
+        { id: 'dc_h1', x: 15, y: 15, itemId: 'crimson_lotus', kind: 'herb', label: 'Crypt Lotus' },
+        { id: 'dc_o1', x: 48, y: 42, itemId: 'mythril_ore', kind: 'ore', label: 'Tomb Mythril' },
       ],
       spawns: [
-        { templateId: 'crypt_wraith', x: 21, y: 22 },
-        { templateId: 'crypt_necro', x: 13, y: 21 },
-        { templateId: 'crypt_wraith', x: 42, y: 22 },
-        { templateId: 'crypt_necro', x: 51, y: 21 },
-        { templateId: 'crypt_wraith', x: 25, y: 9 },
-        { templateId: 'crypt_necro', x: 39, y: 9 },
-        { templateId: 'lich_boss', x: 32, y: 6 },
+        { templateId: 'crypt_wraith', x: 38, y: 39 },
+        { templateId: 'crypt_necro', x: 46, y: 35 },
+        { templateId: 'crypt_wraith', x: 40, y: 27 },
+        { templateId: 'crypt_necro', x: 22, y: 19 },
+        { templateId: 'crypt_wraith', x: 16, y: 21 },
+        { templateId: 'crypt_wraith', x: 63, y: 26 },
+        { templateId: 'crypt_necro', x: 75, y: 26 },
+        { templateId: 'lich_boss', x: 70, y: 18 },
       ],
       chests: [
-        {
-          id: 'chest_crypt_west',
-          x: 8,
-          y: 20,
-          tier: 'Epic',
-          gold: 460,
-          items: [{ itemId: 'crypt_essence', qty: 3 }, { itemId: 'epic_hp_pot', qty: 2 }],
-          label: 'Reliquary Chest',
-        },
-        {
-          id: 'chest_crypt_east',
-          x: 55,
-          y: 20,
-          tier: 'Epic',
-          gold: 500,
-          items: [{ itemId: 'crimson_lotus', qty: 4 }, { itemId: 'mythril_ore', qty: 3 }],
-          label: 'Necropolis Sarcophagus',
-        },
+        { id: 'chest_crypt_west', x: 14, y: 14, tier: 'Epic', gold: 460, items: [{ itemId: 'crypt_essence', qty: 3 }, { itemId: 'epic_hp_pot', qty: 2 }], label: 'Reliquary Chest' },
+        { id: 'chest_crypt_east', x: 77, y: 13, tier: 'Epic', gold: 520, items: [{ itemId: 'crimson_lotus', qty: 4 }, { itemId: 'mythril_ore', qty: 3 }], label: 'Necropolis Sarcophagus' },
       ],
       traps: [
-        { x: 31, y: 29, kind: 'cursed', period: 3.0, phase: 0 },
-        { x: 32, y: 29, kind: 'cursed', period: 3.0, phase: 0 },
-        { x: 25, y: 22, kind: 'cursed', period: 2.8, phase: 1.2 },
-        { x: 39, y: 22, kind: 'cursed', period: 2.8, phase: 1.2 },
-        { x: 31, y: 15, kind: 'cursed', period: 2.6, phase: 0.6 },
-        { x: 32, y: 15, kind: 'cursed', period: 2.6, phase: 0.6 },
+        { x: 28, y: 44, kind: 'cursed', period: 3.0, phase: 0 },
+        { x: 42, y: 33, kind: 'cursed', period: 2.8, phase: 1.2 },
+        { x: 56, y: 30, kind: 'cursed', period: 2.6, phase: 0.6 },
       ],
       props: [
-        { x: 21, y: 5, kind: 'brazier', color: '#a855f7' },
-        { x: 43, y: 5, kind: 'brazier', color: '#a855f7' },
+        { x: 62, y: 13, kind: 'brazier', color: '#a855f7' },
+        { x: 77, y: 13, kind: 'brazier', color: '#a855f7' },
       ],
     };
   } else if (zoneId === 'dungeon_spire') {
     const tiles = createEmptyGrid('lava');
-    drawRect(tiles, 25, 33, 14, 8, 'floor');
-    drawRect(tiles, 30, 26, 4, 8, 'bridge');
-    drawRect(tiles, 7, 18, 50, 9, 'floor');
-    drawRect(tiles, 30, 12, 4, 7, 'bridge');
-    drawRect(tiles, 18, 3, 28, 10, 'floor');
+    drawRect(tiles, 6, 40, 16, 11, 'floor');
+    drawRect(tiles, 22, 42, 14, 4, 'bridge');
+    drawRect(tiles, 34, 24, 18, 22, 'floor');
+    drawRect(tiles, 12, 12, 18, 14, 'floor');
+    drawRect(tiles, 30, 20, 5, 5, 'bridge');
+    drawRect(tiles, 52, 28, 8, 4, 'bridge');
+    drawRect(tiles, 58, 10, 24, 24, 'floor');
 
     map = {
       id: 'dungeon_spire',
       tiles,
       portals: [
-        { x: 32, y: 39, targetZone: 'ashen', targetX: 58, targetY: 22, label: 'Exit Spire to Ashen Wastes', color: '#fb7185' },
+        { x: 10, y: 47, targetZone: 'forest_ashen_wastes', targetX: 72, targetY: 45, label: 'Exit Spire to Ashwood Frontier', color: '#fb7185' },
+        { x: 10, y: 43, targetZone: 'fief_valerius', targetX: 79, targetY: 28, label: 'West Arch: March of Valerius', color: '#fb7185' },
       ],
       stations: [],
       nodes: [
-        { id: 'ds_o1', x: 11, y: 25, itemId: 'obsidian_shard', kind: 'ore', label: 'Spire Obsidian' },
-        { id: 'ds_o2', x: 52, y: 25, itemId: 'astral_crystal', kind: 'ore', label: 'Spire Astral Crystal' },
+        { id: 'ds_o1', x: 15, y: 15, itemId: 'obsidian_shard', kind: 'ore', label: 'Spire Obsidian' },
+        { id: 'ds_o2', x: 48, y: 42, itemId: 'astral_crystal', kind: 'ore', label: 'Spire Astral Crystal' },
       ],
       spawns: [
-        { templateId: 'spire_wyvern', x: 21, y: 22 },
-        { templateId: 'ash_pyromancer', x: 13, y: 21 },
-        { templateId: 'spire_wyvern', x: 42, y: 22 },
-        { templateId: 'ash_pyromancer', x: 51, y: 21 },
-        { templateId: 'drake', x: 25, y: 9 },
-        { templateId: 'drake', x: 39, y: 9 },
-        { templateId: 'dragon_boss', x: 32, y: 6 },
+        { templateId: 'spire_wyvern', x: 38, y: 39 },
+        { templateId: 'ash_pyromancer', x: 46, y: 35 },
+        { templateId: 'spire_wyvern', x: 40, y: 27 },
+        { templateId: 'ash_pyromancer', x: 22, y: 19 },
+        { templateId: 'drake', x: 63, y: 26 },
+        { templateId: 'drake', x: 75, y: 26 },
+        { templateId: 'dragon_boss', x: 70, y: 18 },
       ],
       chests: [
-        {
-          id: 'chest_spire_west',
-          x: 8,
-          y: 20,
-          tier: 'Unique',
-          gold: 880,
-          items: [{ itemId: 'dragonheart_gem', qty: 1 }, { itemId: 'titan_flask', qty: 1 }],
-          label: 'Dragonfire Coffer',
-        },
-        {
-          id: 'chest_spire_east',
-          x: 55,
-          y: 20,
-          tier: 'Unique',
-          gold: 940,
-          items: [{ itemId: 'soul_dew', qty: 3 }, { itemId: 'obsidian_shard', qty: 4 }],
-          label: 'Wyrmhoard Vault',
-        },
+        { id: 'chest_spire_west', x: 14, y: 14, tier: 'Unique', gold: 880, items: [{ itemId: 'dragonheart_gem', qty: 1 }, { itemId: 'titan_flask', qty: 1 }], label: 'Dragonfire Coffer' },
+        { id: 'chest_spire_east', x: 77, y: 13, tier: 'Unique', gold: 960, items: [{ itemId: 'soul_dew', qty: 3 }, { itemId: 'obsidian_shard', qty: 4 }], label: 'Wyrmhoard Vault' },
       ],
       traps: [
-        { x: 31, y: 29, kind: 'flame', period: 2.6, phase: 0 },
-        { x: 32, y: 29, kind: 'flame', period: 2.6, phase: 0 },
-        { x: 26, y: 22, kind: 'flame', period: 2.5, phase: 1.1 },
-        { x: 38, y: 22, kind: 'flame', period: 2.5, phase: 1.1 },
-        { x: 31, y: 15, kind: 'flame', period: 2.4, phase: 0.5 },
-        { x: 32, y: 15, kind: 'flame', period: 2.4, phase: 0.5 },
+        { x: 42, y: 34, kind: 'flame', period: 2.6, phase: 0 },
+        { x: 44, y: 34, kind: 'flame', period: 2.6, phase: 0 },
+        { x: 56, y: 30, kind: 'flame', period: 2.4, phase: 0.5 },
       ],
       props: [
-        { x: 21, y: 5, kind: 'brazier', color: '#f97316' },
-        { x: 43, y: 5, kind: 'brazier', color: '#f97316' },
+        { x: 62, y: 13, kind: 'brazier', color: '#f97316' },
+        { x: 77, y: 13, kind: 'brazier', color: '#f97316' },
       ],
     };
   } else {
     // daily_raid
     const tiles = createEmptyGrid('wall');
-    drawRect(tiles, 12, 5, 40, 35, 'floor');
-    drawRect(tiles, 18, 9, 28, 25, 'carpet');
+    drawRect(tiles, 6, 38, 16, 13, 'floor');
+    drawRect(tiles, 22, 41, 8, 5, 'path');
+    drawRect(tiles, 28, 10, 48, 38, 'floor');
+    drawRect(tiles, 34, 14, 36, 30, 'carpet');
 
     map = {
       id: 'daily_raid',
       tiles,
       portals: [
-        { x: 32, y: 38, targetZone: 'guild_castle', targetX: 32, targetY: 8, label: 'Return to Guild Castle', color: '#a78bfa' },
+        { x: 10, y: 47, targetZone: 'forest_ashen_wastes', targetX: 72, targetY: 16, label: 'Exit Raid to Ashwood Frontier', color: '#c084fc' },
       ],
       stations: [],
       nodes: [],
       spawns: [
-        { templateId: 'spire_wyvern', x: 22, y: 21 },
-        { templateId: 'ash_pyromancer', x: 42, y: 21 },
-        { templateId: 'raid_titan', x: 32, y: 13 },
+        { templateId: 'spire_wyvern', x: 40, y: 30 },
+        { templateId: 'ash_pyromancer', x: 64, y: 30 },
+        { templateId: 'spire_wyvern', x: 40, y: 20 },
+        { templateId: 'raid_titan', x: 52, y: 22 },
       ],
       chests: [
-        {
-          id: 'chest_raid_vault',
-          x: 32,
-          y: 7,
-          tier: 'Legendary',
-          gold: 1800,
-          items: [{ itemId: 'astral_crystal', qty: 3 }, { itemId: 'titan_flask', qty: 2 }],
-          label: 'Sanctum Relic Vault',
-        },
+        { id: 'chest_raid_vault', x: 52, y: 12, tier: 'Legendary', gold: 1800, items: [{ itemId: 'astral_crystal', qty: 3 }, { itemId: 'titan_flask', qty: 2 }], label: 'Sanctum Relic Vault' },
       ],
       traps: [
-        { x: 25, y: 16, kind: 'cursed', period: 3.0, phase: 0 },
-        { x: 39, y: 16, kind: 'cursed', period: 3.0, phase: 0 },
-        { x: 25, y: 27, kind: 'cursed', period: 3.0, phase: 1.5 },
-        { x: 39, y: 27, kind: 'cursed', period: 3.0, phase: 1.5 },
+        { x: 40, y: 25, kind: 'cursed', period: 3.0, phase: 0 },
+        { x: 64, y: 25, kind: 'cursed', period: 3.0, phase: 0 },
+        { x: 40, y: 37, kind: 'cursed', period: 3.0, phase: 1.5 },
+        { x: 64, y: 37, kind: 'cursed', period: 3.0, phase: 1.5 },
       ],
       props: [
-        { x: 20, y: 10, kind: 'pillar' },
-        { x: 44, y: 10, kind: 'pillar' },
-        { x: 20, y: 31, kind: 'pillar' },
-        { x: 44, y: 31, kind: 'pillar' },
+        { x: 36, y: 15, kind: 'pillar' },
+        { x: 68, y: 15, kind: 'pillar' },
+        { x: 36, y: 42, kind: 'pillar' },
+        { x: 68, y: 42, kind: 'pillar' },
+        { x: 49, y: 12, kind: 'brazier', color: '#a855f7' },
+        { x: 55, y: 12, kind: 'brazier', color: '#a855f7' },
       ],
     };
   }

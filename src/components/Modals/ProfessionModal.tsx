@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, FlaskConical, Hammer, Scale } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Coins, FlaskConical, Hammer, Scale } from 'lucide-react';
 import { ITEMS, RECIPES, SHOP_STOCK_BY_ZONE, TIER_COLORS, TRADE_PRODUCER_MAP, ZONES } from '../../data/worldData';
 import { PlayerState, WorldState } from '../../types/game';
 import { getDerivedStats, getItemCount, getItemMarketPrice } from '../../utils/rpgLogic';
@@ -13,6 +13,7 @@ interface ProfessionModalProps {
   onCraftRecipe: (recipeId: string) => void;
   onBuyItem: (itemId: string) => void;
   onSellItem: (itemId: string) => void;
+  onSellAllItem: (itemId: string) => void;
 }
 
 export const ProfessionModal: React.FC<ProfessionModalProps> = ({
@@ -23,6 +24,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
   onCraftRecipe,
   onBuyItem,
   onSellItem,
+  onSellAllItem,
 }) => {
   const [tab, setTab] = useState<'blacksmith' | 'alchemist' | 'merchant'>(initialTab);
   const stats = getDerivedStats(player, world);
@@ -34,14 +36,19 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
   const shopItems = SHOP_STOCK_BY_ZONE[zoneMarketId] || SHOP_STOCK_BY_ZONE.solgard || [];
   const tradeGoods = Object.keys(TRADE_PRODUCER_MAP);
 
+  const sellableMaterials = player.inventory.filter((entry) => {
+    const item = ITEMS[entry.itemId];
+    return item && item.category === 'material' && entry.qty > 0;
+  });
+
   return (
     <ModalShell
-      title="Professions & Kingdom Economy"
+      title="Professions & Regional Market Exchange"
       subtitle={`Gold: ${player.gold} G · Blacksmith Lv ${player.professions.blacksmith.level} · Alchemist Lv ${player.professions.alchemist.level} · Merchant Lv ${player.professions.merchant.level}`}
       onClose={onClose}
     >
       <div className="space-y-4">
-        <div className="flex gap-2 border-b border-slate-800 pb-3">
+        <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
           <TabBtn
             active={tab === 'blacksmith'}
             icon={<Hammer className="w-4 h-4" />}
@@ -57,7 +64,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
           <TabBtn
             active={tab === 'merchant'}
             icon={<Scale className="w-4 h-4" />}
-            label={`Merchant Exchange (Lv ${player.professions.merchant.level})`}
+            label={`Market & Material Exchange (Lv ${player.professions.merchant.level})`}
             onClick={() => setTab('merchant')}
           />
         </div>
@@ -122,6 +129,70 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
 
         {tab === 'merchant' && (
           <div className="space-y-5">
+            {/* Sell Monster Materials & Salvage */}
+            <div className="rounded border border-amber-500/35 bg-[#0d111a] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-amber-300">
+                  <Coins className="w-4 h-4" />
+                  Sell Monster Materials, Herbs &amp; Ores ({ZONES[zoneMarketId].name})
+                </div>
+                <span className="text-xs text-emerald-400 font-mono-num">
+                  Merchant Bonus: +{Math.round((stats.tradeMult - 1) * 100)}%
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Defeated monsters drop raw pelts, cores, scales, and herbs instead of coins. Sell your haul here at any Village, Capital, Noble Estate, or Guild Market!
+              </p>
+
+              {sellableMaterials.length === 0 ? (
+                <div className="rounded border border-slate-800 bg-[#121826] p-4 text-center text-xs text-slate-400">
+                  No monster materials or ores in your satchel yet. Hunt in Forest border wilds or Dungeons to gather sellable drops!
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {sellableMaterials.map((entry) => {
+                    const item = ITEMS[entry.itemId];
+                    if (!item) return null;
+                    const ts = TIER_COLORS[item.tier];
+                    const unitPrice = getItemMarketPrice(item.id, zoneMarketId, world, true, stats.tradeMult);
+                    const totalPrice = unitPrice * entry.qty;
+                    const mult = world.marketPrices[zoneMarketId]?.[item.id]?.multiplier || 1;
+                    return (
+                      <div key={entry.itemId} className={`rounded border p-3 bg-[#121826] flex flex-col justify-between gap-2 ${ts.border}`}>
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-xs font-bold ${ts.text}`}>
+                              {item.name} (x{entry.qty})
+                            </span>
+                            <span className={`text-[11px] font-mono-num ${mult >= 1.12 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                              {Math.round(mult * 100)}% Demand
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">{item.description}</p>
+                        </div>
+                        <div className="flex gap-2 pt-1.5 border-t border-slate-800">
+                          <button
+                            onClick={() => onSellItem(item.id)}
+                            className="flex-1 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
+                          >
+                            Sell 1 (+{unitPrice} G)
+                          </button>
+                          {entry.qty > 1 && (
+                            <button
+                              onClick={() => onSellAllItem(item.id)}
+                              className="flex-1 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+                            >
+                              Sell All (+{totalPrice} G)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* Real-Time Trade Goods */}
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -133,7 +204,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400 mb-3">
-                Prices shift in real time across the five kingdoms. Buy goods cheap in their home kingdom and haul them via roads or Waystones for high merchant profit!
+                Prices shift in real time across kingdoms and villages. Buy goods cheap in their home realm and haul them overland via Forest Routes for high merchant profit!
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -195,7 +266,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
 
             {/* Local General Shop */}
             <div>
-              <h3 className="text-sm font-bold text-slate-100 mb-2">Local Kingdom Supplies & Furniture</h3>
+              <h3 className="text-sm font-bold text-slate-100 mb-2">Local Supplies &amp; Gear</h3>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {shopItems
                   .filter((id) => ITEMS[id]?.category !== 'trade_good')

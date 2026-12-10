@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ITEMS, TIER_COLORS } from '../../data/worldData';
+import { ITEMS, TIER_COLORS, ZONES } from '../../data/worldData';
 import { EquipSlot, ItemCategory, PlayerState, WorldState } from '../../types/game';
 import { getDerivedStats, getItemMarketPrice } from '../../utils/rpgLogic';
 import { ModalShell } from './ModalShell';
@@ -25,6 +25,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 }) => {
   const [filter, setFilter] = useState<'all' | ItemCategory>('all');
   const stats = getDerivedStats(player, world);
+  const zoneDef = ZONES[player.zone];
+  const canSellHere =
+    zoneDef.type === 'kingdom' ||
+    zoneDef.type === 'fief' ||
+    zoneDef.type === 'palace' ||
+    zoneDef.type === 'housing' ||
+    zoneDef.type === 'guild';
 
   const filtered = player.inventory.filter((entry) => {
     const def = ITEMS[entry.itemId];
@@ -36,7 +43,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   return (
     <ModalShell
       title="Hero Equipment & Satchel"
-      subtitle={`Gold: ${player.gold} G · Current Zone: ${player.zone.toUpperCase()}`}
+      subtitle={`Gold: ${player.gold} G · Location: ${zoneDef.name}${!canSellHere ? ' (Visit a Village/Capital Market or Merchant to sell)' : ''}`}
       onClose={onClose}
     >
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -89,6 +96,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
         {/* Right: Bag Items */}
         <div className="lg:col-span-8 flex flex-col gap-3">
+          {!canSellHere && (
+            <div className="rounded border border-amber-500/35 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
+              You are outside a Capital or Town Ledger. Walk to any Border Village Market Stall, Capital Market, Merchant NPC, or Guild Desk to sell monster materials.
+            </div>
+          )}
+
           <div className="flex flex-wrap gap-1.5 bg-[#0d111a] p-1.5 rounded border border-slate-800">
             {(
               [
@@ -117,7 +130,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
           {filtered.length === 0 ? (
             <div className="rounded border border-slate-800 bg-[#0d111a] p-8 text-center text-xs text-slate-400">
-              No items in this category yet. Explore kingdoms, harvest nodes, or clear dungeons!
+              No items in this category yet. Explore forest routes, harvest nodes, or clear dungeons!
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -159,7 +172,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                      <span className="text-[11px] font-mono-num text-amber-400">Sell: {sellPrice} G</span>
+                      <span className="text-[11px] font-mono-num text-amber-400">Market Val: {sellPrice} G</span>
                       <div className="flex items-center gap-1.5">
                         {item.slot && (
                           <button
@@ -179,7 +192,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         )}
                         <button
                           onClick={() => onSellItem(item.id)}
-                          className="px-2.5 py-1 rounded border border-slate-600 text-[11px] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                          disabled={!canSellHere}
+                          title={!canSellHere ? 'Sell inside Capitals, Villages, Estates, or Guild Desk' : undefined}
+                          className={`px-2.5 py-1 rounded border text-[11px] ${
+                            canSellHere
+                              ? 'border-slate-600 text-slate-200 hover:bg-slate-800 cursor-pointer'
+                              : 'border-slate-800 text-slate-600 cursor-not-allowed'
+                          }`}
                         >
                           Sell 1
                         </button>

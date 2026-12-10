@@ -1,22 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BedDouble,
   Coins,
+  Crown,
   Gift,
   Heart,
   Lock,
   MessageCircle,
+  Moon,
   ScrollText,
   Shield,
   ShoppingBag,
+  Sun,
   Utensils,
 } from 'lucide-react';
-import { ITEMS, NPCS, QUESTS, TIER_COLORS } from '../../data/worldData';
+import { FIEF_PROVINCES, ITEMS, NPCS, QUESTS, TIER_COLORS } from '../../data/worldData';
 import { getNpcSprite } from '../../engine/pixelSprites';
 import { PlayerState, WorldState } from '../../types/game';
 import {
   getDerivedStats,
   getItemCount,
   getItemMarketPrice,
+  getNpcScheduleStatus,
   getPlayerPowerAndAuthority,
 } from '../../utils/rpgLogic';
 import { ModalShell } from './ModalShell';
@@ -34,6 +39,8 @@ interface NpcDialogueModalProps {
   onBuyFromNpc: (npcId: string, itemId: string, price: number) => void;
   onSellToNpc: (itemId: string) => void;
   onInnRest: () => void;
+  onSleepUntilDawn: (cost: number) => void;
+  onDevelopFief: (npcId: string, fiefId: string) => void;
 }
 
 export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
@@ -49,6 +56,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
   onBuyFromNpc,
   onSellToNpc,
   onInnRest,
+  onSleepUntilDawn,
+  onDevelopFief,
 }) => {
   const npc = NPCS[npcId];
   const portraitRef = useRef<HTMLCanvasElement | null>(null);
@@ -64,6 +73,9 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
   const auth = getPlayerPowerAndAuthority(player, world);
   const derived = getDerivedStats(player, world);
   const hasAuthority = !npc || isMarried || auth.authorityRank >= npc.requiredAuthority;
+  const sched = npc
+    ? getNpcScheduleStatus(npc, world.worldTimeSeconds)
+    : { isAwake: true, label: 'Awake', sleepHoursText: '', activityText: '' };
 
   useEffect(() => {
     const c = portraitRef.current;
@@ -153,6 +165,17 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-3 font-mono-num text-[11px]">
+            <span
+              className={`px-2 py-0.5 rounded border ${
+                !sched.isAwake
+                  ? 'border-indigo-500/40 bg-indigo-950/50 text-indigo-300'
+                  : sched.label === 'Night Watch' || sched.label === 'Night Innkeeper'
+                  ? 'border-amber-500/40 bg-amber-950/40 text-amber-300'
+                  : 'border-emerald-500/35 bg-emerald-950/35 text-emerald-300'
+              }`}
+            >
+              {sched.label}
+            </span>
             {typeof npc.wealthGold === 'number' && (
               <span className="text-amber-300 font-bold">
                 Purse: {npc.wealthGold.toLocaleString()} G
@@ -170,14 +193,16 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
             <canvas ref={portraitRef} width={80} height={80} className="pixelated" />
           </div>
           <div className="flex-1 space-y-2">
-            <p className="text-sm text-slate-200 leading-relaxed">“{replyText || baseDialogue}”</p>
+            <p className="text-sm text-slate-200 leading-relaxed">
+              “{!sched.isAwake ? `Zzz... (${npc.name} is fast asleep until morning)` : replyText || baseDialogue}”
+            </p>
             {npc.backstory && (
               <div className="rounded border border-slate-800 bg-[#121826] px-3 py-2 text-[11px] text-slate-300 leading-relaxed">
                 <span className="font-bold text-amber-300">Life Story: </span>
                 {npc.backstory}
               </div>
             )}
-            {npc.marriageable && hasAuthority && (
+            {npc.marriageable && hasAuthority && sched.isAwake && (
               <div className="pt-1">
                 <div className="flex justify-between text-[11px] font-mono-num text-rose-300 mb-1">
                   <span className="flex items-center gap-1">
@@ -195,8 +220,21 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
           </div>
         </div>
 
-        {/* Authority Gate Lockout */}
-        {!hasAuthority ? (
+        {/* Sleeping Lockout vs Authority Gate vs Active Actions */}
+        {!sched.isAwake ? (
+          <div className="rounded border border-indigo-500/45 bg-[#12172a] p-4 space-y-2.5">
+            <div className="flex items-center gap-2 text-sm font-bold text-indigo-300">
+              <Moon className="w-4 h-4" />
+              Resting Indoors ({sched.sleepHoursText})
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Like real citizens of Aethervale, {npc.name} retires at night to rest and regain strength. Only Tavern Innkeepers and Lantern Guards remain on duty after dark.
+            </p>
+            <div className="text-xs text-amber-300 font-medium">
+              Tip: Visit an Innkeeper in any capital or return to your Homestead Bed to Sleep Until Dawn (06:00 AM).
+            </div>
+          </div>
+        ) : !hasAuthority ? (
           <div className="rounded border border-rose-500/40 bg-[#131926] p-4 space-y-2">
             <div className="flex items-center gap-2 text-sm font-bold text-rose-300">
               <Lock className="w-4 h-4" />
@@ -293,16 +331,28 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                   </button>
 
                   {npc.role === 'innkeeper' && (
-                    <button
-                      onClick={() => {
-                        onInnRest();
-                        setReplyText('Enjoy a warm hearth and hot roast! You look fully rested and ready for the wilds.');
-                      }}
-                      className="flex items-center gap-1.5 px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
-                    >
-                      <Utensils className="w-3.5 h-3.5" />
-                      Rest &amp; Feast (15 G · Full HP/MP)
-                    </button>
+                    <>
+                      <button
+                        onClick={() => {
+                          onInnRest();
+                          setReplyText('Enjoy a warm hearth and hot roast! You look fully rested and ready for the wilds.');
+                        }}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Utensils className="w-3.5 h-3.5" />
+                        Rest &amp; Feast (15 G · Full HP/MP)
+                      </button>
+                      <button
+                        onClick={() => {
+                          onSleepUntilDawn(15);
+                          setReplyText('Fresh linen and quiet dreams—welcome to a crisp dawn morning!');
+                        }}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Sun className="w-3.5 h-3.5" />
+                        Sleep Until Dawn (06:00 AM · 15 G)
+                      </button>
+                    </>
                   )}
 
                   {npc.role === 'merchant' && (
@@ -338,6 +388,55 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                     </button>
                   )}
                 </div>
+
+                {/* Noble Hereditary Fief Development Charter */}
+                {npc.governsFief && FIEF_PROVINCES[npc.governsFief] && (() => {
+                  const fiefMeta = FIEF_PROVINCES[npc.governsFief];
+                  const curTier = world.fiefDevelopment?.[npc.governsFief] || 1;
+                  const isMax = curTier >= 3;
+                  const upgradeCost = fiefMeta.upgradeCosts[curTier - 1] || 0;
+                  const canAffordUpgrade = !isMax && player.gold >= upgradeCost;
+
+                  return (
+                    <div className="rounded border border-purple-500/40 bg-[#121628] p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-purple-300">
+                          <Crown className="w-4 h-4 text-amber-400" />
+                          Province Governance: {fiefMeta.tierNames[curTier - 1]}
+                        </div>
+                        <span className="text-[11px] font-mono-num text-amber-300">
+                          Development Tier {curTier}/3
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300">{fiefMeta.tierDescriptions[curTier - 1]}</p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-emerald-400">
+                          Province Specialty: {fiefMeta.specialty}
+                        </span>
+                        {isMax ? (
+                          <span className="text-xs font-bold text-emerald-400">Golden Age Charter Complete</span>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              onDevelopFief(npcId, npc.governsFief!);
+                              setReplyText(
+                                `With your investment, ${fiefMeta.tierNames[curTier]} rises across our hereditary lands! Our house remembers loyal patrons.`
+                              );
+                            }}
+                            disabled={!canAffordUpgrade}
+                            className={`px-3.5 py-1.5 rounded text-xs font-bold ${
+                              canAffordUpgrade
+                                ? 'bg-purple-500 hover:bg-purple-400 text-white cursor-pointer'
+                                : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                            }`}
+                          >
+                            Invest &amp; Develop Tier {curTier + 1} ({upgradeCost} G)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Personal Trust Quest */}
                 {npcQuest && questState && (

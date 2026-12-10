@@ -16,6 +16,7 @@ import { TouchControls } from './components/TouchControls';
 import {
   CLASSES,
   expForLevel,
+  FIEF_PROVINCES,
   ITEMS,
   NPCS,
   QUESTS,
@@ -23,6 +24,7 @@ import {
   ZONES,
 } from './data/worldData';
 import { GameCanvas, GameEngineHandle, HudSnapshot } from './engine/GameCanvas';
+import { getZoneMap, MAP_COLS, MAP_ROWS, TILE_SIZE } from './engine/worldMaps';
 import {
   CombatClassId,
   EquipSlot,
@@ -37,6 +39,7 @@ import {
   addItemToInventory,
   canAscendClass,
   createNewGameState,
+  generateInitialMarketPrices,
   getDerivedStats,
   getItemCount,
   getItemMarketPrice,
@@ -112,7 +115,7 @@ export default function App() {
 
   const persistNow = useCallback(() => {
     const data: GameSaveData = {
-      version: 1,
+      version: 2,
       savedAt: Date.now(),
       player: playerRef.current,
       world: worldRef.current,
@@ -162,10 +165,73 @@ export default function App() {
     setMuted(!muted);
   };
 
+  const normalizeLoadedData = (p: PlayerState, w: WorldState, saveVersion = 1): { player: PlayerState; world: WorldState } => {
+    const defaultMarket = generateInitialMarketPrices();
+    const mergedMarket: typeof defaultMarket = { ...defaultMarket };
+    Object.keys(w.marketPrices || {}).forEach((zKey) => {
+      const zId = zKey as ZoneId;
+      mergedMarket[zId] = { ...(defaultMarket[zId] || {}), ...(w.marketPrices[zId] || {}) };
+    });
+
+    const defaultFiefs: Record<string, number> = {
+      fief_montfort: 1,
+      fief_starbough: 1,
+      fief_goldvein: 1,
+      fief_devries: 1,
+      fief_valerius: 1,
+    };
+
+    const safeZone: ZoneId = ZONES[p.zone] ? p.zone : 'solgard';
+    let safeX = p.x;
+    let safeY = p.y;
+    const zMap = getZoneMap(safeZone);
+    const col = Math.floor(safeX / TILE_SIZE);
+    const row = Math.floor(safeY / TILE_SIZE);
+    const tile = col >= 0 && col < MAP_COLS && row >= 0 && row < MAP_ROWS ? zMap.tiles[row][col] : 'wall';
+    const isBlocked = tile === 'wall' || tile === 'water' || tile === 'lava' || tile === 'tree';
+
+    if (saveVersion < 2 || isBlocked) {
+      // Relocate cleanly to a guaranteed open arrival tile in the saved zone (or Solgard plaza)
+      const zoneDef = ZONES[safeZone];
+      if (zoneDef.type === 'forest') {
+        safeX = 18 * TILE_SIZE + 16;
+        safeY = 21 * TILE_SIZE + 16;
+      } else if (zoneDef.type === 'palace' || safeZone === 'housing' || safeZone === 'guild_castle') {
+        safeX = 44 * TILE_SIZE + 16;
+        safeY = 44 * TILE_SIZE + 16;
+      } else if (zoneDef.type === 'dungeon' || zoneDef.type === 'raid') {
+        safeX = 14 * TILE_SIZE + 16;
+        safeY = 45 * TILE_SIZE + 16;
+      } else {
+        safeX = 44 * TILE_SIZE + 16;
+        safeY = 31 * TILE_SIZE + 16;
+      }
+    }
+
+    return {
+      player: {
+        ...p,
+        zone: safeZone,
+        x: safeX,
+        y: safeY,
+        discoveredWaystones: p.discoveredWaystones?.length ? p.discoveredWaystones : ['solgard'],
+      },
+      world: {
+        ...w,
+        trackedZoneId: w.trackedZoneId && ZONES[w.trackedZoneId] ? w.trackedZoneId : null,
+        marketPrices: mergedMarket,
+        fiefDevelopment: { ...defaultFiefs, ...(w.fiefDevelopment || {}) },
+      },
+    };
+  };
+
   const handleContinue = () => {
     if (!existingSave) return;
-    playerRef.current = JSON.parse(JSON.stringify(existingSave.player));
-    worldRef.current = JSON.parse(JSON.stringify(existingSave.world));
+    const rawP = JSON.parse(JSON.stringify(existingSave.player));
+    const rawW = JSON.parse(JSON.stringify(existingSave.world));
+    const norm = normalizeLoadedData(rawP, rawW, existingSave.version || 1);
+    playerRef.current = norm.player;
+    worldRef.current = norm.world;
     setActiveModal(null);
     setActiveNpcId(null);
     setScreen('PLAYING');
@@ -185,19 +251,21 @@ export default function App() {
   };
 
   const handleImportSave = (data: GameSaveData) => {
-    saveGameSync(data);
-    setExistingSave(data);
-    playerRef.current = data.player;
-    worldRef.current = data.world;
+    const norm = normalizeLoadedData(data.player, data.world, data.version || 1);
+    const updated: GameSaveData = { ...data, version: 2, player: norm.player, world: norm.world };
+    saveGameSync(updated);
+    setExistingSave(updated);
+    playerRef.current = updated.player;
+    worldRef.current = updated.world;
     setScreen('PLAYING');
-    pushToast(`Loaded save for ${data.player.name}!`, 'gold');
+    pushToast(`Loaded save for ${updated.player.name}!`, 'gold');
     forceUiRefresh();
   };
 
   const handleExportSave = () => {
     persistNow();
     const data: GameSaveData = {
-      version: 1,
+      version: 2,
       savedAt: Date.now(),
       player: playerRef.current,
       world: worldRef.current,
@@ -306,6 +374,15 @@ export default function App() {
     forceUiRefresh();
   };
 
+  const awardMerchantTradeExp = (p: PlayerState, gain: number) => {
+    p.professions.merchant.exp += gain;
+    while (p.professions.merchant.exp >= p.professions.merchant.level * 100) {
+      p.professions.merchant.exp -= p.professions.merchant.level * 100;
+      p.professions.merchant.level += 1;
+      pushToast(`Merchant Level ${p.professions.merchant.level}!`, 'gold');
+    }
+  };
+
   const handleSellItem = (itemId: string) => {
     const p = playerRef.current;
     const w = worldRef.current;
@@ -314,17 +391,34 @@ export default function App() {
     const price = getItemMarketPrice(itemId, p.zone, w, true, st.tradeMult);
     p.inventory = removeItemFromInventory(p.inventory, itemId, 1);
     p.gold += price;
-    if (ITEMS[itemId]?.category === 'trade_good') {
+    const cat = ITEMS[itemId]?.category;
+    if (cat === 'trade_good' || cat === 'material') {
       p.professions.merchant.totalProfit += price;
-      p.professions.merchant.exp += 28;
-      if (p.professions.merchant.exp >= p.professions.merchant.level * 100) {
-        p.professions.merchant.exp -= p.professions.merchant.level * 100;
-        p.professions.merchant.level += 1;
-        pushToast(`Merchant Level ${p.professions.merchant.level}!`, 'gold');
-      }
+      awardMerchantTradeExp(p, cat === 'trade_good' ? 28 : 8);
     }
     soundEngine.playCoin();
     pushToast(`Sold ${ITEMS[itemId].name} for +${price} G`, 'gold');
+    persistNow();
+    forceUiRefresh();
+  };
+
+  const handleSellAllItem = (itemId: string) => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    const qty = getItemCount(p.inventory, itemId);
+    if (qty <= 0) return;
+    const st = getDerivedStats(p, w);
+    const unitPrice = getItemMarketPrice(itemId, p.zone, w, true, st.tradeMult);
+    const totalGold = unitPrice * qty;
+    p.inventory = removeItemFromInventory(p.inventory, itemId, qty);
+    p.gold += totalGold;
+    const cat = ITEMS[itemId]?.category;
+    if (cat === 'trade_good' || cat === 'material') {
+      p.professions.merchant.totalProfit += totalGold;
+      awardMerchantTradeExp(p, (cat === 'trade_good' ? 28 : 8) * qty);
+    }
+    soundEngine.playCoin();
+    pushToast(`Sold ${qty}x ${ITEMS[itemId].name} for +${totalGold} G`, 'gold');
     persistNow();
     forceUiRefresh();
   };
@@ -570,6 +664,62 @@ export default function App() {
     forceUiRefresh();
   };
 
+  const handleSleepUntilDawn = (costGold: number) => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    if (p.gold < costGold) {
+      pushToast(`Need ${costGold} Gold to book a room until Dawn!`, 'danger');
+      return;
+    }
+    p.gold -= costGold;
+    const currentMin = w.worldTimeSeconds % 1440;
+    if (currentMin >= 360) {
+      w.dayNumber += 1;
+      const hasPlanter = w.housingSlots.some((s) => s.furnitureId === 'furn_garden');
+      if (hasPlanter) {
+        p.inventory = addItemToInventory(p.inventory, 'moonbloom', 2);
+      }
+      if (w.marriedNpcId && w.lastSpouseGiftDay < w.dayNumber) {
+        w.lastSpouseGiftDay = w.dayNumber;
+        if (w.marriedNpcId === 'lyra') p.inventory = addItemToInventory(p.inventory, 'greater_hp_pot', 1);
+        if (w.marriedNpcId === 'seraphina') p.gold += 80;
+      }
+    }
+    w.worldTimeSeconds = 360; // 06:00 AM Dawn
+    const st = getDerivedStats(p, w);
+    p.maxHp = st.maxHp;
+    p.maxMp = st.maxMp;
+    p.hp = st.maxHp;
+    p.mp = st.maxMp;
+    soundEngine.playHeal();
+    pushToast(`Slept peacefully until Dawn (Day ${w.dayNumber}, 06:00 AM)!`, 'gold');
+    persistNow();
+    forceUiRefresh();
+  };
+
+  const handleDevelopFief = (npcId: string, fiefId: string) => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    const fief = FIEF_PROVINCES[fiefId];
+    if (!fief) return;
+    const fiefMap = w.fiefDevelopment || (w.fiefDevelopment = {});
+    const curTier = fiefMap[fiefId] || 1;
+    if (curTier >= 3) return;
+    const cost = fief.upgradeCosts[curTier - 1] || 0;
+    if (p.gold < cost) {
+      pushToast(`Need ${cost} Gold to develop ${fief.name}!`, 'danger');
+      return;
+    }
+    p.gold -= cost;
+    fiefMap[fiefId] = curTier + 1;
+    w.npcTrust[npcId] = Math.min(100, (w.npcTrust[npcId] || 0) + 15);
+    grantPlayerExp(curTier * 160);
+    soundEngine.playAscend();
+    pushToast(`${fief.tierNames[curTier]} constructed! (+15 Noble Trust)`, 'legend');
+    persistNow();
+    forceUiRefresh();
+  };
+
   const handleClaimQuest = (questId: string) => {
     const p = playerRef.current;
     const w = worldRef.current;
@@ -615,24 +765,15 @@ export default function App() {
     }
   };
 
-  const travelTo = (zoneId: ZoneId) => {
-    const spawnCoords: Partial<Record<ZoneId, [number, number]>> = {
-      solgard: [32, 24],
-      verdant: [32, 24],
-      ironpeak: [32, 24],
-      aurelia: [32, 24],
-      ashen: [32, 24],
-      housing: [32, 33],
-      guild_castle: [32, 35],
-      dungeon_warren: [32, 37],
-      dungeon_crypt: [32, 37],
-      dungeon_spire: [32, 37],
-      daily_raid: [32, 36],
-    };
-    const [tx, ty] = spawnCoords[zoneId] || [32, 24];
-    engineRef.current?.teleportToZone(zoneId, tx, ty);
-    setActiveModal(null);
+  const handleSetTrackedZone = (zoneId: ZoneId | null) => {
+    worldRef.current.trackedZoneId = zoneId;
+    if (zoneId && ZONES[zoneId]) {
+      pushToast(`Overland Compass set → ${ZONES[zoneId].name}`, 'info');
+    } else {
+      pushToast('Overland Compass cleared', 'info');
+    }
     persistNow();
+    forceUiRefresh();
   };
 
   const isPaused = !!activeModal || !!activeNpcId;
@@ -693,6 +834,7 @@ export default function App() {
         onTriggerInteract={() => engineRef.current?.triggerInteract()}
         onUseQuickPotion={handleQuickPotion}
         onRespawn={() => engineRef.current?.respawnPlayer()}
+        onClearTrackZone={() => handleSetTrackedZone(null)}
       />
 
       {showTouchControls && !isPaused && !hud.playerDead && (
@@ -753,6 +895,7 @@ export default function App() {
           onCraftRecipe={handleCraftRecipe}
           onBuyItem={handleBuyItem}
           onSellItem={handleSellItem}
+          onSellAllItem={handleSellAllItem}
         />
       )}
 
@@ -769,8 +912,7 @@ export default function App() {
           onRecruitCompanion={handleRecruitCompanion}
           onDispatchCompanion={handleDispatchCompanion}
           onClaimCompanion={handleClaimCompanion}
-          onFastTravelHome={() => travelTo('housing')}
-          onFastTravelGuild={() => travelTo('guild_castle')}
+          onSleepUntilDawn={() => handleSleepUntilDawn(0)}
         />
       )}
 
@@ -779,7 +921,7 @@ export default function App() {
           player={playerRef.current}
           world={worldRef.current}
           onClose={() => setActiveModal(null)}
-          onTravel={travelTo}
+          onSelectTrackZone={(z) => handleSetTrackedZone(z)}
         />
       )}
 
@@ -788,7 +930,10 @@ export default function App() {
           world={worldRef.current}
           onClose={() => setActiveModal(null)}
           onClaimQuest={handleClaimQuest}
-          onEnterRaid={() => travelTo('daily_raid')}
+          onTrackRaidRoute={() => {
+            handleSetTrackedZone('daily_raid');
+            setActiveModal(null);
+          }}
         />
       )}
 
@@ -809,6 +954,8 @@ export default function App() {
           onBuyFromNpc={handleBuyFromNpc}
           onSellToNpc={handleSellItem}
           onInnRest={handleInnRest}
+          onSleepUntilDawn={handleSleepUntilDawn}
+          onDevelopFief={handleDevelopFief}
         />
       )}
 

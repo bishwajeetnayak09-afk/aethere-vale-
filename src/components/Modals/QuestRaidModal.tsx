@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Flame, ScrollText } from 'lucide-react';
+import { CheckCircle2, Flame, Navigation, ScrollText } from 'lucide-react';
 import { ITEMS, QUESTS } from '../../data/worldData';
 import { WorldState } from '../../types/game';
 import { ModalShell } from './ModalShell';
@@ -8,14 +8,14 @@ interface QuestRaidModalProps {
   world: WorldState;
   onClose: () => void;
   onClaimQuest: (questId: string) => void;
-  onEnterRaid: () => void;
+  onTrackRaidRoute: () => void;
 }
 
 export const QuestRaidModal: React.FC<QuestRaidModalProps> = ({
   world,
   onClose,
   onClaimQuest,
-  onEnterRaid,
+  onTrackRaidRoute,
 }) => {
   const questList = Object.values(QUESTS);
   const raidDoneToday = world.lastDailyRaidDay === world.dayNumber;
@@ -35,17 +35,18 @@ export const QuestRaidModal: React.FC<QuestRaidModalProps> = ({
               Daily World Raid: Abyssal Titan Malakor
             </div>
             <p className="text-xs text-slate-300">
-              Confront the Legendary Titan in the Sanctum for Abyssal Cores, Astral Crystals, and Sovereign Legendary Weapons.
+              Travel overland into the Ashwood Borderlands NE Rift to confront Malakor for Abyssal Cores, Astral Crystals, and Sovereign Legendary gear.
             </p>
             <div className="text-[11px] font-mono-num text-violet-300">
               Total Raid Victories: {world.dailyRaidClears} · Status today: {raidDoneToday ? 'Cleared Today (Replayable for loot)' : 'Daily Bounty Ready'}
             </div>
           </div>
           <button
-            onClick={onEnterRaid}
-            className="px-4 py-2.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
+            onClick={onTrackRaidRoute}
+            className="flex items-center gap-1.5 px-4 py-2.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
           >
-            Enter Daily Raid
+            <Navigation className="w-3.5 h-3.5" />
+            Track Raid Route
           </button>
         </div>
 

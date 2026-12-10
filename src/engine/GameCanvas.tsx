@@ -18,7 +18,10 @@ import {
 } from '../types/game';
 import {
   addItemToInventory,
+  findZoneRoute,
+  getDayPhaseInfo,
   getDerivedStats,
+  getNpcScheduleStatus,
   getPlayerPowerAndAuthority,
   tickMarketPrices,
   updateQuestProgressOnKill,
@@ -382,10 +385,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     const finalExp = Math.round(expGain * stats.expMult);
     const treasuryLvl = w.guildBuildings.find((b) => b.id === 'treasury')?.level || 1;
-    const finalGold = Math.round(goldGain * (1 + (treasuryLvl - 1) * 0.1));
+    const finalGold = goldGain > 0 ? Math.round(goldGain * (1 + (treasuryLvl - 1) * 0.1)) : 0;
 
     p.exp += finalExp;
-    p.gold += finalGold;
+    if (finalGold > 0) {
+      p.gold += finalGold;
+    }
 
     let leveled = false;
     while (p.exp >= p.expToNext) {
@@ -408,11 +413,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       onToast(`Reached Level ${p.level}! (+1 Skill Point)`, 'gold');
     }
 
-    drops.forEach((d) => {
+    drops.forEach((d, idx) => {
       p.inventory = addItemToInventory(p.inventory, d.itemId, d.qty);
       const item = ITEMS[d.itemId];
       if (item) {
-        addFloatText(p.x, p.y - 40, `+${d.qty} ${item.name}`, TIER_COLORS[item.tier].hex);
+        addFloatText(p.x, p.y - 38 - idx * 14, `+${d.qty} ${item.name}`, TIER_COLORS[item.tier].hex);
       }
     });
   };
@@ -474,7 +479,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
       });
 
-      grantRewards(tmpl.exp, tmpl.gold, drops);
+      // Monsters never drop raw Gold — only materials & loot to sell at any market!
+      grantRewards(tmpl.exp, 0, drops);
       w.enemiesSlain += 1;
 
       const qRes = updateQuestProgressOnKill(w, tmpl.id);
@@ -709,21 +715,31 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
     };
 
-    // NPCs in zone (plus Married Spouse inside Housing, using live carriage/patrol coordinates!)
+    // NPCs in zone (plus Married Spouse inside Housing, respecting real Day/Night sleep schedules!)
     Object.values(NPCS).forEach((npc) => {
       const inZone = npc.zone === sim.zoneId || (sim.zoneId === 'housing' && w.marriedNpcId === npc.id);
       if (!inZone) return;
+      const sched = getNpcScheduleStatus(npc, w.worldTimeSeconds);
       const mot = sim.zoneId === 'housing' ? undefined : sim.npcMotion[npc.id];
-      const nx = mot ? mot.x : (sim.zoneId === 'housing' ? 36 : npc.homeX) * TILE_SIZE + 16;
-      const ny = mot ? mot.y : (sim.zoneId === 'housing' ? 18 : npc.homeY) * TILE_SIZE + 16;
+      const nx = !sched.isAwake
+        ? (sim.zoneId === 'housing' ? 48 : npc.homeX) * TILE_SIZE + 16
+        : mot
+        ? mot.x
+        : (sim.zoneId === 'housing' ? 48 : npc.homeX) * TILE_SIZE + 16;
+      const ny = !sched.isAwake
+        ? (sim.zoneId === 'housing' ? 22 : npc.homeY) * TILE_SIZE + 16
+        : mot
+        ? mot.y
+        : (sim.zoneId === 'housing' ? 22 : npc.homeY) * TILE_SIZE + 16;
       const d = Math.hypot(p.x - nx, p.y - ny);
-      const isVehicle = npc.transport === 'carriage' || npc.transport === 'wagon';
-      const prompt =
-        npc.transport === 'carriage'
-          ? `Hail ${npc.name}'s Carriage`
-          : npc.transport === 'wagon'
-          ? `Browse ${npc.name}'s Wagon`
-          : `Talk to ${npc.name}`;
+      const isVehicle = sched.isAwake && (npc.transport === 'carriage' || npc.transport === 'wagon');
+      const prompt = !sched.isAwake
+        ? `Knock (${npc.name} · Zzz ${sched.sleepHoursText})`
+        : npc.transport === 'carriage'
+        ? `Hail ${npc.name}'s Carriage`
+        : npc.transport === 'wagon'
+        ? `Browse ${npc.name}'s Wagon`
+        : `Talk to ${npc.name}`;
       consider(d, isVehicle ? 78 : 64, prompt, 'npc', () => onOpenNpc(npc.id));
     });
 
@@ -788,19 +804,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     return best as { dist: number; label: string; kind: string; action: () => void } | null;
   };
 
-  const teleportToZone = (zoneId: ZoneId, tx = 32, ty = 24) => {
+  const teleportToZone = (zoneId: ZoneId, tx = 44, ty = 31) => {
     const p = playerRef.current;
+    const w = worldRef.current;
     p.zone = zoneId;
     p.x = tx * TILE_SIZE + 16;
     p.y = ty * TILE_SIZE + 16;
-    if (!p.discoveredWaystones.includes(zoneId) && ZONES[zoneId].hasWaystone) {
+    if (!p.discoveredWaystones.includes(zoneId)) {
       p.discoveredWaystones.push(zoneId);
+    }
+    const arrivedAtTracked = w.trackedZoneId === zoneId;
+    if (arrivedAtTracked) {
+      w.trackedZoneId = null;
     }
     populateZone(zoneId);
     soundEngine.playCast();
     const zDef = ZONES[zoneId];
-    if (zDef.type === 'dungeon' || zDef.type === 'raid') {
+    if (arrivedAtTracked) {
+      onToast(`Arrived at tracked destination: ${zDef.name}!`, 'gold');
+    } else if (zDef.type === 'dungeon' || zDef.type === 'raid') {
       onToast(`Entered ${zDef.name} — No Auto-Regen! Rely on Potions, Food & Skills.`, 'danger');
+    } else if (zDef.type === 'forest') {
+      onToast(`Entered ${zDef.name} — Safe Village NW, Monsters roam the wilds!`, 'info');
     } else {
       onToast(`Entered ${zDef.name}`, 'info');
     }
@@ -813,7 +838,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     p.hp = stats.maxHp;
     p.mp = stats.maxMp;
     simRef.current.dead = false;
-    teleportToZone('solgard', 32, 24);
+    teleportToZone('solgard', 44, 31);
   };
 
   useImperativeHandle(engineRef, () => ({
@@ -1086,7 +1111,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             e.bossVolleyCd = Math.max(0, e.bossVolleyCd - dt);
 
             const distToPlayer = Math.hypot(p.x - e.x, p.y - e.y);
-            const speedMult = e.bossEnraged ? 1.24 : 1.0;
+            const hourNow = (w.worldTimeSeconds % 1440) / 60;
+            const nightMonsterMult = hourNow >= 22 || hourNow < 5 ? 1.15 : 1.0;
+            const speedMult = (e.bossEnraged ? 1.24 : 1.0) * nightMonsterMult;
 
             // Boss Radial Volley in Phase 2 (Enraged!)
             if (tmpl.isBoss && e.bossEnraged && distToPlayer < 380 && e.bossVolleyCd <= 0) {
@@ -1100,7 +1127,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   vx: Math.cos(ang) * 230,
                   vy: Math.sin(ang) * 230,
                   radius: 7,
-                  damage: tmpl.atk * 0.85,
+                  damage: tmpl.atk * 0.85 * nightMonsterMult,
                   color: tmpl.projectileColor || tmpl.accent,
                   life: 1.8,
                   fromEnemy: true,
@@ -1116,7 +1143,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 spawnBurst(e.aoeX, e.aoeY, '#c084fc', 28, 210);
                 sim.shake = Math.max(sim.shake, 9);
                 if (Math.hypot(p.x - e.aoeX, p.y - e.aoeY) <= e.aoeRadius) {
-                  hurtPlayer(tmpl.atk * (e.bossEnraged ? 1.65 : 1.45), true);
+                  hurtPlayer(tmpl.atk * (e.bossEnraged ? 1.65 : 1.45) * nightMonsterMult, true);
                 }
               }
               return;
@@ -1132,7 +1159,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
               if (!e.chargeHitDealt && Math.hypot(p.x - e.x, p.y - e.y) <= tmpl.radius + 18) {
                 e.chargeHitDealt = true;
-                hurtPlayer(tmpl.atk * 1.35, true);
+                hurtPlayer(tmpl.atk * 1.35 * nightMonsterMult, true);
               }
               return;
             }
@@ -1162,7 +1189,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                       vx: Math.cos(ang + off) * 270,
                       vy: Math.sin(ang + off) * 270,
                       radius: 6,
-                      damage: tmpl.atk,
+                      damage: tmpl.atk * nightMonsterMult,
                       color: tmpl.projectileColor || '#fb923c',
                       life: 1.5,
                       fromEnemy: true,
@@ -1171,7 +1198,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   e.attackCooldown = tmpl.isBoss ? 1.7 : 2.1;
                 } else {
                   if (distToPlayer <= tmpl.radius + 42) {
-                    hurtPlayer(tmpl.atk);
+                    hurtPlayer(tmpl.atk * nightMonsterMult);
                   }
                   e.attackCooldown = tmpl.isBoss ? 1.25 : 1.1;
                 }
@@ -1196,8 +1223,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 if (distToPlayer < 120) {
                   // Kite away slightly
                   const ang = Math.atan2(e.y - p.y, e.x - p.x);
-                  const nx = e.x + Math.cos(ang) * tmpl.speed * dt;
-                  const ny = e.y + Math.sin(ang) * tmpl.speed * dt;
+                  const nx = e.x + Math.cos(ang) * tmpl.speed * nightMonsterMult * dt;
+                  const ny = e.y + Math.sin(ang) * tmpl.speed * nightMonsterMult * dt;
                   if (!isSolidAt(nx, e.y, sim.map)) e.x = nx;
                   if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
                 } else if (distToPlayer <= 260 && e.attackCooldown <= 0) {
@@ -1206,8 +1233,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   return;
                 } else if (distToPlayer > 250) {
                   const ang = Math.atan2(p.y - e.y, p.x - e.x);
-                  const nx = e.x + Math.cos(ang) * tmpl.speed * dt;
-                  const ny = e.y + Math.sin(ang) * tmpl.speed * dt;
+                  const nx = e.x + Math.cos(ang) * tmpl.speed * nightMonsterMult * dt;
+                  const ny = e.y + Math.sin(ang) * tmpl.speed * nightMonsterMult * dt;
                   if (!isSolidAt(nx, e.y, sim.map)) e.x = nx;
                   if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
                 }
@@ -1259,6 +1286,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           // Named Citizens, Gate Guards, Merchant Wagons & Gilded Noble Carriages
           Object.values(NPCS).forEach((npc) => {
             if (npc.zone !== sim.zoneId) return;
+            if (!getNpcScheduleStatus(npc, w.worldTimeSeconds).isAwake) return;
             const mot = sim.npcMotion[npc.id];
             if (!mot || mot.speed <= 0) return;
             const distToPlayer = Math.hypot(p.x - mot.x, p.y - mot.y);
@@ -1347,11 +1375,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       const zoneDef = ZONES[sim.zoneId];
 
-      // Cull visible tiles for silky 60fps across 64x44 maps
+      // Cull visible tiles for silky 60fps across 88x58 maps
       const minC = Math.max(0, Math.floor(sim.camX / TILE_SIZE) - 1);
       const maxC = Math.min(MAP_COLS - 1, Math.ceil((sim.camX + cw) / TILE_SIZE) + 1);
       const minR = Math.max(0, Math.floor(sim.camY / TILE_SIZE) - 1);
       const maxR = Math.min(MAP_ROWS - 1, Math.ceil((sim.camY + ch) / TILE_SIZE) + 1);
+      const isSnowZone = sim.zoneId === 'kingdom_frostwatch' || sim.zoneId === 'forest_ironpass' || sim.zoneId === 'palace_frostwatch';
+      const isDesertZone = sim.zoneId === 'kingdom_sunspire' || sim.zoneId === 'palace_sunspire' || sim.zoneId === 'fief_devries' || sim.zoneId === 'aurelia' || sim.zoneId === 'forest_corsair_cove';
+      const isAshenZone = sim.zoneId === 'ashen' || sim.zoneId === 'palace_ashen' || sim.zoneId === 'fief_valerius' || sim.zoneId === 'forest_ashen_wastes' || sim.zoneId === 'dungeon_spire' || sim.zoneId === 'daily_raid';
 
       for (let r = minR; r <= maxR; r++) {
         for (let c = minC; c <= maxC; c++) {
@@ -1359,29 +1390,94 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const tx = c * TILE_SIZE;
           const ty = r * TILE_SIZE;
           const checker = (r + c) % 2 === 0;
+          const hash = ((c * 73856093) ^ (r * 19349663)) >>> 0;
 
           if (t === 'ground' || t === 'tree') {
             ctx.fillStyle = zoneDef.groundColor;
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
             if (checker) {
-              ctx.fillStyle = 'rgba(255,255,255,0.03)';
+              ctx.fillStyle = 'rgba(255,255,255,0.035)';
               ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
             }
+            // Deterministic biome ground micro-detail
+            if (isSnowZone) {
+              if (hash % 5 === 0) {
+                ctx.fillStyle = 'rgba(224,242,254,0.28)';
+                ctx.fillRect(tx + 6 + (hash % 12), ty + 10 + ((hash >> 4) % 10), 6, 3);
+              }
+            } else if (isDesertZone) {
+              if (hash % 4 === 0) {
+                ctx.fillStyle = 'rgba(180,83,9,0.22)';
+                ctx.fillRect(tx + 4, ty + 14 + (hash % 8), 18, 2);
+              }
+            } else if (isAshenZone) {
+              if (hash % 6 === 0) {
+                ctx.fillStyle = 'rgba(249,115,22,0.2)';
+                ctx.fillRect(tx + 8 + (hash % 10), ty + 8 + ((hash >> 3) % 10), 4, 2);
+              }
+            } else {
+              if (hash % 4 === 0) {
+                ctx.fillStyle = 'rgba(134,239,172,0.18)';
+                ctx.fillRect(tx + 7 + (hash % 14), ty + 9 + ((hash >> 3) % 12), 2, 4);
+                ctx.fillRect(tx + 10 + (hash % 14), ty + 10 + ((hash >> 3) % 12), 2, 3);
+              }
+              if (hash % 19 === 0) {
+                ctx.fillStyle = hash % 2 === 0 ? '#fde047' : '#f472b6';
+                ctx.fillRect(tx + 12, ty + 16, 3, 3);
+              }
+            }
+
             if (t === 'tree') {
-              ctx.fillStyle = 'rgba(0,0,0,0.28)';
-              ctx.fillRect(tx + 4, ty + 24, 24, 6);
-              ctx.fillStyle = '#78350f';
-              ctx.fillRect(tx + 12, ty + 18, 8, 10);
-              ctx.fillStyle = sim.zoneId === 'verdant' ? '#15803d' : '#166534';
-              ctx.fillRect(tx + 4, ty + 6, 24, 14);
-              ctx.fillStyle = sim.zoneId === 'verdant' ? '#22c55e' : '#15803d';
-              ctx.fillRect(tx + 7, ty + 2, 18, 10);
+              ctx.fillStyle = 'rgba(0,0,0,0.34)';
+              ctx.fillRect(tx + 3, ty + 24, 26, 6);
+              ctx.fillStyle = '#5c2b0e';
+              ctx.fillRect(tx + 11, ty + 17, 10, 11);
+              ctx.fillStyle = '#7c3f18';
+              ctx.fillRect(tx + 13, ty + 18, 3, 9);
+
+              if (isSnowZone) {
+                ctx.fillStyle = '#0f5132';
+                ctx.fillRect(tx + 3, ty + 10, 26, 10);
+                ctx.fillStyle = '#15803d';
+                ctx.fillRect(tx + 6, ty + 5, 20, 9);
+                ctx.fillStyle = '#e0f2fe';
+                ctx.fillRect(tx + 7, ty + 2, 18, 6);
+                ctx.fillRect(tx + 11, ty, 10, 3);
+              } else if (isAshenZone) {
+                ctx.fillStyle = '#3f2e2b';
+                ctx.fillRect(tx + 4, ty + 8, 24, 12);
+                ctx.fillStyle = '#9a3412';
+                ctx.fillRect(tx + 7, ty + 3, 18, 9);
+                ctx.fillStyle = '#ea580c';
+                ctx.fillRect(tx + 11, ty + 4, 9, 4);
+              } else if (isDesertZone) {
+                // Sun-dappled Oasis Palm Canopy
+                ctx.fillStyle = '#15803d';
+                ctx.fillRect(tx + 2, ty + 6, 28, 8);
+                ctx.fillStyle = '#22c55e';
+                ctx.fillRect(tx + 6, ty + 2, 20, 7);
+              } else {
+                const darkLeaf = sim.zoneId === 'verdant' || sim.zoneId === 'forest_whisperwood' ? '#14532d' : '#166534';
+                const midLeaf = sim.zoneId === 'verdant' || sim.zoneId === 'forest_whisperwood' ? '#15803d' : '#16a34a';
+                const hiLeaf = '#4ade80';
+                ctx.fillStyle = darkLeaf;
+                ctx.fillRect(tx + 3, ty + 8, 26, 13);
+                ctx.fillStyle = midLeaf;
+                ctx.fillRect(tx + 5, ty + 3, 22, 11);
+                ctx.fillStyle = hiLeaf;
+                ctx.fillRect(tx + 9, ty + 3, 10, 4);
+              }
             }
           } else if (t === 'path') {
             ctx.fillStyle = '#786248';
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = checker ? '#69533b' : '#856e52';
-            ctx.fillRect(tx + 4, ty + 4, 8, 6);
+            ctx.fillRect(tx + 3, ty + 4, 10, 6);
+            ctx.fillRect(tx + 17, ty + 18, 10, 6);
+            if (hash % 3 === 0) {
+              ctx.fillStyle = '#a8a29e';
+              ctx.fillRect(tx + 18, ty + 6, 4, 3);
+            }
           } else if (t === 'bridge') {
             ctx.fillStyle = '#92400e';
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
@@ -1395,29 +1491,52 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           } else if (t === 'floor') {
             ctx.fillStyle = zoneDef.accentTileColor;
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-            ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+            ctx.fillStyle = checker ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.06)';
+            ctx.fillRect(tx + 2, ty + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+            ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+            ctx.lineWidth = 1;
             ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
           } else if (t === 'carpet') {
             ctx.fillStyle = '#7f1d1d';
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = '#991b1b';
             ctx.fillRect(tx + 4, ty + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+            ctx.fillStyle = '#d97706';
+            if ((r + c) % 2 === 0) {
+              ctx.fillRect(tx + 2, ty + 2, 3, 3);
+              ctx.fillRect(tx + TILE_SIZE - 5, ty + TILE_SIZE - 5, 3, 3);
+            }
           } else if (t === 'wall') {
-            ctx.fillStyle = '#1e293b';
+            ctx.fillStyle = '#0f172a';
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-            ctx.fillStyle = '#334155';
-            ctx.fillRect(tx + 2, ty + 2, TILE_SIZE - 4, 14);
+            ctx.fillStyle = isAshenZone ? '#3f1d24' : '#334155';
+            ctx.fillRect(tx + 1, ty + 1, TILE_SIZE - 2, 14);
+            ctx.fillStyle = isAshenZone ? '#5c2832' : '#475569';
+            ctx.fillRect(tx + 2, ty + 2, TILE_SIZE - 4, 4);
+            ctx.fillStyle = isAshenZone ? '#271216' : '#1e293b';
+            ctx.fillRect(tx + 1, ty + 16, TILE_SIZE - 2, 15);
+            ctx.fillStyle = 'rgba(0,0,0,0.45)';
+            ctx.fillRect(tx + 15, ty + 1, 2, 14);
           } else if (t === 'water') {
             ctx.fillStyle = '#0369a1';
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-            const wave = Math.sin(timeSec * 3 + c) * 3;
-            ctx.fillStyle = '#38bdf8';
-            ctx.fillRect(tx + 6 + wave, ty + 12, 12, 2);
+            ctx.fillStyle = '#0284c7';
+            ctx.fillRect(tx, ty + (checker ? 0 : 16), TILE_SIZE, 16);
+            const wave = Math.sin(timeSec * 3 + c * 0.9 + r * 0.5) * 3;
+            ctx.fillStyle = '#7dd3fc';
+            ctx.fillRect(tx + 6 + wave, ty + 11, 12, 2);
+            if (r > 0 && sim.map.tiles[r - 1][c] !== 'water') {
+              ctx.fillStyle = '#bae6fd';
+              ctx.fillRect(tx, ty, TILE_SIZE, 2);
+            }
           } else if (t === 'lava') {
-            ctx.fillStyle = '#991b1b';
+            ctx.fillStyle = '#7f1d1d';
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-            ctx.fillStyle = Math.sin(timeSec * 4 + r + c) > 0 ? '#f97316' : '#fbbf24';
-            ctx.fillRect(tx + 8, ty + 8, 12, 10);
+            const pulse = Math.sin(timeSec * 3.5 + r + c);
+            ctx.fillStyle = pulse > 0 ? '#ea580c' : '#f59e0b';
+            ctx.fillRect(tx + 4, ty + 6, 22, 16);
+            ctx.fillStyle = '#fde047';
+            ctx.fillRect(tx + 10 + pulse * 2, ty + 10, 8, 6);
           }
         }
       }
@@ -1764,12 +1883,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // Draw Placed Housing Furniture inside Player Homestead
       if (sim.zoneId === 'housing') {
         const slotPositions = [
-          { x: 22, y: 15 },
-          { x: 27, y: 15 },
-          { x: 37, y: 15 },
-          { x: 41, y: 15 },
-          { x: 22, y: 24 },
-          { x: 41, y: 24 },
+          { x: 30, y: 18 },
+          { x: 36, y: 18 },
+          { x: 52, y: 18 },
+          { x: 57, y: 18 },
+          { x: 30, y: 32 },
+          { x: 57, y: 32 },
         ];
         w.housingSlots.forEach((slot, i) => {
           if (!slot.furnitureId || !slotPositions[i]) return;
@@ -1890,15 +2009,68 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       const animFrame = (Math.floor(timeSec * 3) % 2) as 0 | 1;
       const playerAuth = getPlayerPowerAndAuthority(p, w);
+      const dayPhase = getDayPhaseInfo(w.worldTimeSeconds);
 
       // Draw Named NPCs, Shopkeepers, Gate Guards, Merchant Wagons & Gilded Noble Carriages
       Object.values(NPCS).forEach((npc) => {
         const inZone = npc.zone === sim.zoneId || (sim.zoneId === 'housing' && w.marriedNpcId === npc.id);
         if (!inZone) return;
+        const sched = getNpcScheduleStatus(npc, w.worldTimeSeconds);
         const mot = sim.zoneId === 'housing' ? undefined : sim.npcMotion[npc.id];
-        const nx = mot ? mot.x : (sim.zoneId === 'housing' ? 36 : npc.homeX) * TILE_SIZE + 16;
-        const ny = mot ? mot.y : (sim.zoneId === 'housing' ? 18 : npc.homeY) * TILE_SIZE + 16;
+        const nx = !sched.isAwake
+          ? (sim.zoneId === 'housing' ? 48 : npc.homeX) * TILE_SIZE + 16
+          : mot
+          ? mot.x
+          : (sim.zoneId === 'housing' ? 48 : npc.homeX) * TILE_SIZE + 16;
+        const ny = !sched.isAwake
+          ? (sim.zoneId === 'housing' ? 22 : npc.homeY) * TILE_SIZE + 16
+          : mot
+          ? mot.y
+          : (sim.zoneId === 'housing' ? 22 : npc.homeY) * TILE_SIZE + 16;
         const authLocked = npc.requiredAuthority > playerAuth.authorityRank;
+
+        if (!sched.isAwake) {
+          // Citizen / Noble / Royal resting indoors at night: draw quiet Zzz & warm hearth lantern
+          const bob = Math.sin(timeSec * 2.5 + nx) * 2.5;
+          ctx.save();
+          const grad = ctx.createRadialGradient(nx, ny, 4, nx, ny, 28);
+          grad.addColorStop(0, 'rgba(99, 102, 241, 0.25)');
+          grad.addColorStop(1, 'rgba(99, 102, 241, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(nx, ny, 28, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#1e293b';
+          ctx.beginPath();
+          ctx.arc(nx, ny, 10, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#818cf8';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          ctx.textAlign = 'center';
+          ctx.font = 'bold 10px monospace';
+          ctx.fillStyle = '#c7d2fe';
+          ctx.fillText('Zzz', nx + 12, ny - 10 + bob);
+          ctx.font = 'bold 9px sans-serif';
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText(`${npc.name} (Resting)`, nx, ny + 21);
+          ctx.restore();
+          return;
+        }
+
+        // Guard Night Watch Lantern Aura
+        if (npc.socialRank === 'guard' && dayPhase.isNight) {
+          const lanternGrad = ctx.createRadialGradient(nx, ny, 6, nx, ny, 46);
+          lanternGrad.addColorStop(0, 'rgba(251, 191, 36, 0.28)');
+          lanternGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          ctx.fillStyle = lanternGrad;
+          ctx.beginPath();
+          ctx.arc(nx, ny, 46, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         const isMoving = !!mot && mot.speed > 0 && mot.pauseTimer <= 0;
         const wheelSpin = isMoving ? timeSec * 8 : 0;
 
@@ -2232,12 +2404,49 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       });
       ctx.globalAlpha = 1;
 
-      // First-Minute Visual Objective Compass Arrow around hero
-      let guideTarget: { x: number; y: number } | null = null;
-      let objectiveHint = 'Explore 64x44 Kingdoms, Loot Chests, Dodge w/ Shift, or Raid (M)';
+      // Ambient World Biome Motes (fireflies, snowflakes, embers) + Warm Lantern Lighting
+      const phaseInfo = getDayPhaseInfo(w.worldTimeSeconds);
+      const isNightNow = phaseInfo.phase === 'Night';
+      const lightIntensity = isNightNow ? 0.34 : phaseInfo.phase === 'Dawn' || phaseInfo.phase === 'Evening' ? 0.22 : 0.12;
+      sim.map.props.forEach((pr) => {
+        if (pr.kind !== 'lamp' && pr.kind !== 'brazier' && pr.kind !== 'shop_forge' && pr.kind !== 'shop_tavern') return;
+        const lx = pr.x * TILE_SIZE + (pr.kind.startsWith('shop_') ? 48 : 16);
+        const ly = pr.y * TILE_SIZE + (pr.kind.startsWith('shop_') ? 40 : 12);
+        if (lx < sim.camX - 140 || lx > sim.camX + cw + 140 || ly < sim.camY - 140 || ly > sim.camY + ch + 140) return;
+        const rad = pr.kind === 'brazier' || pr.kind.startsWith('shop_') ? 92 : 68;
+        const g = ctx.createRadialGradient(lx, ly, 6, lx, ly, rad);
+        g.addColorStop(0, `rgba(251, 191, 36, ${lightIntensity})`);
+        g.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(lx, ly, rad, 0, Math.PI * 2);
+        ctx.fill();
+      });
 
-      if (w.enemiesSlain < 4) {
-        objectiveHint = `Head outside the City Gate to fight border monsters (${w.enemiesSlain}/4)`;
+      // Ambient drifting motes in visible camera area
+      for (let m = 0; m < 18; m++) {
+        const mx = sim.camX + (((m * 197 + Math.floor(timeSec * (isSnowZone ? 22 : 14) * (m % 2 === 0 ? 1 : -0.6))) % Math.max(1, Math.floor(cw))) + Math.floor(cw)) % Math.max(1, Math.floor(cw));
+        const my = sim.camY + (((m * 113 + Math.floor(timeSec * (isAshenZone ? -26 : isSnowZone ? 34 : 10))) % Math.max(1, Math.floor(ch))) + Math.floor(ch)) % Math.max(1, Math.floor(ch));
+        ctx.fillStyle = isSnowZone ? 'rgba(224,242,254,0.65)' : isAshenZone ? 'rgba(251,146,60,0.65)' : 'rgba(253,224,71,0.42)';
+        ctx.fillRect(Math.round(mx), Math.round(my), isSnowZone ? 3 : 2, isSnowZone ? 3 : 2);
+      }
+
+      // Overland Compass Routing & Objective Guide Arrow around hero
+      let guideTarget: { x: number; y: number } | null = null;
+      let objectiveHint = 'Explore 88x58 Realms, Hunt Forests/Dungeons & Sell Materials at Markets (M)';
+
+      if (w.trackedZoneId && w.trackedZoneId !== sim.zoneId) {
+        const route = findZoneRoute(sim.zoneId, w.trackedZoneId);
+        if (route.length >= 2) {
+          const nextHop = route[1];
+          const nextPortal = sim.map.portals.find((pt) => pt.targetZone === nextHop);
+          if (nextPortal) {
+            guideTarget = { x: nextPortal.x * TILE_SIZE + 16, y: nextPortal.y * TILE_SIZE + 16 };
+            objectiveHint = `Compass → ${ZONES[w.trackedZoneId].name} (${route.length - 1} ${route.length === 2 ? 'leg' : 'legs'}: ${nextPortal.label})`;
+          }
+        }
+      } else if (w.enemiesSlain < 4) {
+        objectiveHint = `Travel to Heartland Woods or a Dungeon to hunt monsters for materials (${w.enemiesSlain}/4)`;
         let bestD = Infinity;
         sim.enemies.forEach((e) => {
           if (!e.alive) return;
@@ -2247,6 +2456,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             guideTarget = { x: e.x, y: e.y };
           }
         });
+        if (!guideTarget) {
+          const forestPortal = sim.map.portals.find((pt) => pt.targetZone === 'forest_solgard') || sim.map.portals[0];
+          if (forestPortal) {
+            guideTarget = { x: forestPortal.x * TILE_SIZE + 16, y: forestPortal.y * TILE_SIZE + 16 };
+          }
+        }
       } else if (p.classTier === 'Lower') {
         const warrenDone = w.activeQuests['ascend_higher']?.completed || w.activeQuests['ascend_higher']?.claimed;
         if (!warrenDone) {
@@ -2254,10 +2469,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             sim.zoneId === 'dungeon_warren'
               ? `Defeat Goblins & Warlord Skrag (${w.activeQuests['ascend_higher']?.progress || 0}/5)`
               : p.level < 4
-              ? `Reach Lv 4 (${p.level}/4) & enter Goblin Warren for Higher Class`
-              : 'Enter Goblin Warren to complete Higher Class Ascension Trial';
-          const portal = sim.map.portals.find((pt) => pt.targetZone === 'dungeon_warren');
-          if (portal) guideTarget = { x: portal.x * TILE_SIZE + 16, y: portal.y * TILE_SIZE + 16 };
+              ? `Reach Lv 4 (${p.level}/4) & walk through Heartland Woods to Goblin Warren`
+              : 'Walk through Heartland Woods into Goblin Warren for Higher Class Trial';
+          const route = findZoneRoute(sim.zoneId, 'dungeon_warren');
+          const nextPortal = route.length >= 2 ? sim.map.portals.find((pt) => pt.targetZone === route[1]) : undefined;
+          if (nextPortal) guideTarget = { x: nextPortal.x * TILE_SIZE + 16, y: nextPortal.y * TILE_SIZE + 16 };
         } else {
           objectiveHint = 'Open Class (K) to Ascend to Higher Rank!';
         }
@@ -2272,9 +2488,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.save();
           ctx.translate(ax, ay);
           ctx.rotate(ang);
-          ctx.fillStyle = '#fbbf24';
+          ctx.fillStyle = w.trackedZoneId ? '#38bdf8' : '#fbbf24';
           ctx.beginPath();
-          ctx.moveTo(8, 0);
+          ctx.moveTo(9, 0);
           ctx.lineTo(-4, -5);
           ctx.lineTo(-2, 0);
           ctx.lineTo(-4, 5);
@@ -2286,13 +2502,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       ctx.restore();
 
-      // Day/Night subtle atmospheric tint
-      const hour = w.worldTimeSeconds / 60;
-      if (hour >= 20 || hour < 5) {
-        ctx.fillStyle = 'rgba(10, 15, 38, 0.22)';
+      // Day/Night atmospheric tint (indoors palaces & homestead stay warmly candlelit)
+      const isBrightInterior = zoneDef.type === 'palace' || sim.zoneId === 'housing' || sim.zoneId === 'guild_castle';
+      if (phaseInfo.phase === 'Night') {
+        ctx.fillStyle = isBrightInterior ? 'rgba(15, 23, 42, 0.08)' : 'rgba(7, 11, 28, 0.30)';
         ctx.fillRect(0, 0, cw, ch);
-      } else if (hour >= 17 && hour < 20) {
-        ctx.fillStyle = 'rgba(180, 83, 9, 0.08)';
+      } else if (phaseInfo.phase === 'Dawn' || phaseInfo.phase === 'Evening') {
+        ctx.fillStyle = isBrightInterior ? 'rgba(180, 83, 9, 0.04)' : 'rgba(180, 83, 9, 0.09)';
         ctx.fillRect(0, 0, cw, ch);
       }
 

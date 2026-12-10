@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Castle, Heart, Home, Shield, Users } from 'lucide-react';
+import { Castle, Heart, Home, Shield, Sun, Users } from 'lucide-react';
 import { ITEMS, NPCS, TIER_COLORS } from '../../data/worldData';
 import { GuildBuildingState, PlayerState, WorldState } from '../../types/game';
 import { ModalShell } from './ModalShell';
@@ -16,8 +16,7 @@ interface HousingGuildModalProps {
   onRecruitCompanion: (compId: string) => void;
   onDispatchCompanion: (compId: string) => void;
   onClaimCompanion: (compId: string) => void;
-  onFastTravelHome: () => void;
-  onFastTravelGuild: () => void;
+  onSleepUntilDawn: () => void;
 }
 
 export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
@@ -32,8 +31,7 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
   onRecruitCompanion,
   onDispatchCompanion,
   onClaimCompanion,
-  onFastTravelHome,
-  onFastTravelGuild,
+  onSleepUntilDawn,
 }) => {
   const [tab, setTab] = useState<'housing' | 'guild'>(initialTab);
   const houseNames = ['Solgard Cottage', 'Noble Manor', 'Grand Royal Estate'];
@@ -49,7 +47,7 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
       onClose={onClose}
     >
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div className="flex gap-2">
             <button
               onClick={() => setTab('housing')}
@@ -70,12 +68,9 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
               Guild Castle
             </button>
           </div>
-          <button
-            onClick={tab === 'housing' ? onFastTravelHome : onFastTravelGuild}
-            className="px-3 py-1.5 rounded border border-sky-500/50 bg-sky-500/15 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
-          >
-            Enter {tab === 'housing' ? 'Homestead' : 'Guild Castle'}
-          </button>
+          <span className="text-[11px] text-slate-400">
+            Located through Solgard Plaza&apos;s East Doors (overland entry only)
+          </span>
         </div>
 
         {tab === 'housing' && (
@@ -96,21 +91,33 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
                 )}
               </div>
 
-              {world.housingLevel < 3 ? (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
-                  onClick={onUpgradeHouse}
-                  disabled={player.gold < houseUpgradeCost}
-                  className={`px-4 py-2 rounded text-xs font-bold shrink-0 ${
-                    player.gold >= houseUpgradeCost
-                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                      : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                  }`}
+                  onClick={() => {
+                    onSleepUntilDawn();
+                    onClose();
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
                 >
-                  Upgrade Estate ({houseUpgradeCost} G)
+                  <Sun className="w-3.5 h-3.5" />
+                  Sleep Until Dawn (06:00 AM · Free)
                 </button>
-              ) : (
-                <span className="text-xs font-bold text-emerald-400">Max Estate Tier</span>
-              )}
+                {world.housingLevel < 3 ? (
+                  <button
+                    onClick={onUpgradeHouse}
+                    disabled={player.gold < houseUpgradeCost}
+                    className={`px-4 py-2 rounded text-xs font-bold shrink-0 ${
+                      player.gold >= houseUpgradeCost
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                        : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    Upgrade Estate ({houseUpgradeCost} G)
+                  </button>
+                ) : (
+                  <span className="text-xs font-bold text-emerald-400">Max Estate Tier</span>
+                )}
+              </div>
             </div>
 
             <div>
@@ -213,7 +220,7 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
             <div>
               <h3 className="text-sm font-bold text-slate-100 mb-2 flex items-center gap-2">
                 <Users className="w-4 h-4 text-amber-300" />
-                Guild Companions & Real-Time Expeditions
+                Guild Companions &amp; Real-Time Expeditions
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {world.guildCompanions.map((comp) => {

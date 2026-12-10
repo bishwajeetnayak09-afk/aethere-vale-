@@ -11,11 +11,12 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
-import { CLASSES, ITEMS, TIER_COLORS, ZONES } from '../data/worldData';
+import { CLASSES, TIER_COLORS, ZONES } from '../data/worldData';
 import { HudSnapshot } from '../engine/GameCanvas';
 import { PlayerState, WorldState } from '../types/game';
-import { getItemCount, getPlayerPowerAndAuthority } from '../utils/rpgLogic';
+import { getDayPhaseInfo, getItemCount, getPlayerPowerAndAuthority } from '../utils/rpgLogic';
 
 export type ActiveModalType =
   | null
@@ -41,6 +42,7 @@ interface GameHUDProps {
   onTriggerInteract: () => void;
   onUseQuickPotion: (kind: 'hp' | 'mp') => void;
   onRespawn: () => void;
+  onClearTrackZone: () => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -57,6 +59,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTriggerInteract,
   onUseQuickPotion,
   onRespawn,
+  onClearTrackZone,
 }) => {
   const cls = CLASSES[player.classId];
   const zone = ZONES[hud.zone];
@@ -68,6 +71,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const mpPct = Math.max(0, Math.min(100, (hud.mp / Math.max(1, hud.maxMp)) * 100));
   const expPct = Math.max(0, Math.min(100, (hud.exp / Math.max(1, hud.expToNext)) * 100));
 
+  const dayPhase = getDayPhaseInfo(hud.worldTimeSeconds);
   const hours = Math.floor(hud.worldTimeSeconds / 60);
   const mins = Math.floor(hud.worldTimeSeconds % 60);
   const timeStr = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
@@ -141,8 +145,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* Center Objective & Boss Bar */}
         <div className="hidden md:flex flex-col items-center gap-2">
-          <div className="rounded border border-amber-500/35 bg-[#0d111a]/88 px-3.5 py-1.5 text-xs font-medium text-amber-200 shadow">
-            {hud.objectiveHint}
+          <div
+            className={`pointer-events-auto flex items-center gap-2 rounded border px-3.5 py-1.5 text-xs font-medium shadow ${
+              world.trackedZoneId
+                ? 'border-sky-400/50 bg-[#0d111a]/92 text-sky-200'
+                : 'border-amber-500/35 bg-[#0d111a]/88 text-amber-200'
+            }`}
+          >
+            <span>{hud.objectiveHint}</span>
+            {world.trackedZoneId && (
+              <button
+                onClick={onClearTrackZone}
+                title="Clear Compass Target"
+                className="text-slate-400 hover:text-rose-300 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
           {hud.bossBar && (
             <div className="flex flex-col items-center w-96 rounded border border-rose-500/50 bg-[#0d111a]/92 px-4 py-2 shadow-lg">
@@ -165,22 +184,30 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           <div className="rounded border border-slate-700/80 bg-[#0d111a]/90 px-3.5 py-2 text-right shadow-lg">
             <div className="text-xs font-bold text-slate-100">{zone.name}</div>
             <div className="text-[11px] text-slate-400 font-mono-num">
-              Day {hud.dayNumber} · {timeStr} · {zone.recommendedTier}
+              Day {hud.dayNumber} · {timeStr} · {dayPhase.phase} · {zone.recommendedTier}
             </div>
             <div
               className={`text-[10px] font-semibold mt-0.5 ${
                 hud.zone === 'housing'
                   ? 'text-emerald-400'
+                  : zone.type === 'forest'
+                  ? 'text-emerald-300'
                   : zone.type === 'dungeon' || zone.type === 'raid'
                   ? 'text-rose-400'
+                  : dayPhase.isRestHours
+                  ? 'text-indigo-300'
                   : 'text-amber-300/90'
               }`}
             >
               {hud.zone === 'housing'
                 ? 'Hearth Sanctuary (Restoring HP/MP)'
+                : zone.type === 'forest'
+                ? 'Safe Border Village NW · Forest Wilds'
                 : zone.type === 'dungeon' || zone.type === 'raid'
                 ? 'No Auto-Regen · Use Potions/Skills'
-                : 'No Auto-Regen · Rest at Tavern/Home'}
+                : dayPhase.isRestHours
+                ? 'Night Watch Active · Citizens Sleeping'
+                : 'Safe Settlement · Rest at Tavern/Home'}
             </div>
           </div>
 
@@ -194,7 +221,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             />
             <HudBtn icon={<Hammer className="w-4 h-4" />} label="Craft (C)" onClick={() => onOpenModal('professions')} />
             <HudBtn icon={<Castle className="w-4 h-4" />} label="Home/Guild (H)" onClick={() => onOpenModal('housing_guild')} />
-            <HudBtn icon={<Compass className="w-4 h-4" />} label="Map (M)" onClick={() => onOpenModal('map')} />
+            <HudBtn icon={<Compass className="w-4 h-4" />} label="Atlas (M)" onClick={() => onOpenModal('map')} />
             <HudBtn icon={<ScrollText className="w-4 h-4" />} label="Quests (Q)" onClick={() => onOpenModal('quests')} />
             <button
               onClick={onToggleMute}
