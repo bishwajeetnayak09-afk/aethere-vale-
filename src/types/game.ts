@@ -1,0 +1,291 @@
+export type ItemTier = 'Lower' | 'Higher' | 'Epic' | 'Unique' | 'Legendary';
+
+export type RaceId = 'human' | 'elf' | 'dwarf' | 'drakari';
+export type CombatClassId = 'warrior' | 'mage' | 'rogue' | 'healer';
+export type ProfessionId = 'blacksmith' | 'alchemist' | 'merchant';
+
+export type ZoneId =
+  | 'solgard'
+  | 'verdant'
+  | 'ironpeak'
+  | 'aurelia'
+  | 'ashen'
+  | 'housing'
+  | 'guild_castle'
+  | 'dungeon_warren'
+  | 'dungeon_crypt'
+  | 'dungeon_spire'
+  | 'daily_raid';
+
+export type EquipSlot = 'weapon' | 'armor' | 'ring';
+
+export type ItemCategory =
+  | 'weapon'
+  | 'armor'
+  | 'ring'
+  | 'consumable'
+  | 'material'
+  | 'trade_good'
+  | 'gift'
+  | 'furniture';
+
+export interface ItemStats {
+  atk?: number;
+  def?: number;
+  maxHp?: number;
+  maxMp?: number;
+  crit?: number; // percentage e.g. 5 = 5%
+  speed?: number;
+  healHp?: number;
+  healMp?: number;
+  buffAtk?: number;
+  buffDuration?: number;
+}
+
+export interface ItemDef {
+  id: string;
+  name: string;
+  tier: ItemTier;
+  category: ItemCategory;
+  slot?: EquipSlot;
+  classRestriction?: CombatClassId[];
+  description: string;
+  baseValue: number;
+  stats?: ItemStats;
+  color: string;
+  iconType: 'sword' | 'staff' | 'dagger' | 'mace' | 'armor' | 'ring' | 'potion' | 'ore' | 'herb' | 'gem' | 'crate' | 'gift' | 'furniture';
+}
+
+export interface InventoryEntry {
+  itemId: string;
+  qty: number;
+}
+
+export interface SkillNode {
+  id: string;
+  name: string;
+  description: string;
+  tierReq: ItemTier;
+  maxRank: number;
+  cost: number;
+  effectKey: string;
+  bonusPerRank: number;
+}
+
+export interface ActiveSkillDef {
+  id: string;
+  slot: 1 | 2 | 3 | 4;
+  name: string;
+  description: string;
+  manaCost: number;
+  cooldown: number; // seconds
+  powerMult: number;
+  type: 'melee_arc' | 'projectile' | 'aoe_self' | 'aoe_target' | 'dash' | 'heal' | 'buff';
+  color: string;
+  unlockTier: ItemTier;
+}
+
+export interface ClassTierInfo {
+  tier: ItemTier;
+  title: string;
+  minLevel: number;
+  expRequiredToReach: number;
+  materialsRequired: { itemId: string; qty: number }[];
+  questIdRequired: string;
+  statBonus: { atk: number; def: number; maxHp: number; maxMp: number };
+}
+
+export interface ClassDef {
+  id: CombatClassId;
+  name: string;
+  archetype: string;
+  description: string;
+  primaryColor: string;
+  accentColor: string;
+  baseHp: number;
+  baseMp: number;
+  baseAtk: number;
+  baseDef: number;
+  baseSpeed: number;
+  attackRange: number;
+  attackType: 'melee' | 'ranged';
+  tiers: ClassTierInfo[];
+  activeSkills: ActiveSkillDef[];
+  skillTree: SkillNode[];
+}
+
+export interface RaceDef {
+  id: RaceId;
+  name: string;
+  homeland: ZoneId;
+  description: string;
+  bonusesText: string;
+  skinColor: string;
+  hairColor: string;
+  statMods: {
+    hpPct: number;
+    mpPct: number;
+    atkPct: number;
+    critBonus: number;
+    speedPct: number;
+    expPct: number;
+    tradePct: number;
+    craftBonus: number;
+  };
+}
+
+export interface RecipeDef {
+  id: string;
+  profession: 'blacksmith' | 'alchemist';
+  outputItemId: string;
+  outputQty: number;
+  minProfLevel: number;
+  expGain: number;
+  ingredients: { itemId: string; qty: number }[];
+  goldCost: number;
+}
+
+export interface NpcDef {
+  id: string;
+  name: string;
+  title: string;
+  race: RaceId;
+  zone: ZoneId;
+  homeX: number;
+  homeY: number;
+  role: 'merchant' | 'quest' | 'romance' | 'blacksmith' | 'alchemist' | 'guildmaster';
+  marriageable: boolean;
+  favoriteGifts: string[];
+  likedGifts: string[];
+  dialogueGreeting: string;
+  dialogueHighTrust: string;
+  dialogueMarried: string;
+  spouseBuffText: string;
+  questId?: string;
+  shirtColor: string;
+  hairColor: string;
+  skinColor: string;
+}
+
+export interface QuestDef {
+  id: string;
+  title: string;
+  category: 'ascension' | 'npc' | 'bounty' | 'daily_raid';
+  giverNpcId?: string;
+  description: string;
+  objectiveType: 'kill' | 'collect' | 'craft' | 'trade_profit' | 'clear_zone';
+  targetId: string; // enemyId, itemId, or zoneId
+  targetQty: number;
+  rewardGold: number;
+  rewardExp: number;
+  rewardItems?: { itemId: string; qty: number }[];
+  rewardTrustNpcId?: string;
+  rewardTrustAmount?: number;
+}
+
+export interface ZoneDef {
+  id: ZoneId;
+  name: string;
+  kingdom: string;
+  type: 'kingdom' | 'wilds' | 'dungeon' | 'raid' | 'housing' | 'guild';
+  recommendedTier: ItemTier;
+  description: string;
+  ambientColor: string;
+  groundColor: string;
+  accentTileColor: string;
+  hasWaystone: boolean;
+  mapPos: { x: number; y: number }; // percentage on world map 0..100
+}
+
+export interface HousingSlotState {
+  slotIndex: number;
+  furnitureId: string | null;
+}
+
+export interface GuildBuildingState {
+  id: 'keep' | 'barracks' | 'treasury' | 'alchemy_tower' | 'raid_portal';
+  name: string;
+  level: number;
+  maxLevel: number;
+  description: string;
+  bonusText: string;
+}
+
+export interface GuildCompanion {
+  id: string;
+  name: string;
+  classId: CombatClassId;
+  tier: ItemTier;
+  recruited: boolean;
+  recruitCost: number;
+  missionEndsAt: number; // timestamp ms or 0
+  missionRewardGold: number;
+}
+
+export interface MarketPriceState {
+  [zoneId: string]: {
+    [itemId: string]: {
+      multiplier: number; // 0.65 to 1.65
+      trend: 'up' | 'down' | 'flat';
+    };
+  };
+}
+
+export interface PlayerState {
+  name: string;
+  race: RaceId;
+  classId: CombatClassId;
+  classTier: ItemTier;
+  level: number;
+  exp: number;
+  expToNext: number;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  gold: number;
+  skillPoints: number;
+  skillRanks: Record<string, number>;
+  equipment: {
+    weapon: string | null;
+    armor: string | null;
+    ring: string | null;
+  };
+  inventory: InventoryEntry[];
+  professions: {
+    blacksmith: { level: number; exp: number };
+    alchemist: { level: number; exp: number };
+    merchant: { level: number; exp: number; totalProfit: number };
+  };
+  zone: ZoneId;
+  x: number;
+  y: number;
+  discoveredWaystones: ZoneId[];
+}
+
+export interface WorldState {
+  worldTimeSeconds: number; // advances in real time, 0..1440 cycle (24 min = 1 game day)
+  dayNumber: number;
+  lastMarketTick: number;
+  marketPrices: MarketPriceState;
+  npcTrust: Record<string, number>;
+  marriedNpcId: string | null;
+  lastSpouseGiftDay: number;
+  activeQuests: Record<string, { progress: number; completed: boolean; claimed: boolean }>;
+  housingLevel: number; // 1 Cottage, 2 Manor, 3 Grand Estate
+  housingSlots: HousingSlotState[];
+  guildLevel: number;
+  guildBuildings: GuildBuildingState[];
+  guildCompanions: GuildCompanion[];
+  lastDailyRaidDay: number;
+  dailyRaidClears: number;
+  enemiesSlain: number;
+  dungeonsCleared: number;
+}
+
+export interface GameSaveData {
+  version: number;
+  savedAt: number;
+  player: PlayerState;
+  world: WorldState;
+}

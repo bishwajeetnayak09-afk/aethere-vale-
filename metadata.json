@@ -1,0 +1,6 @@
+{
+  "name": "Chronicles of Aethervale",
+  "description": "An offline retro pixel-art real-time action RPG with multi-kingdom exploration, dungeons, daily raids, crafting economy, housing, guild castle, and NPC marriage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

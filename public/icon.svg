@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" shape-rendering="crispEdges">
+  <rect width="64" height="64" fill="#0d111a"/>
+  <rect x="4" y="4" width="56" height="56" fill="#182032" stroke="#f59e0b" stroke-width="2"/>
+  <!-- Pixel Crown & Crystal -->
+  <rect x="16" y="20" width="6" height="16" fill="#f59e0b"/>
+  <rect x="29" y="14" width="6" height="22" fill="#fbbf24"/>
+  <rect x="42" y="20" width="6" height="16" fill="#f59e0b"/>
+  <rect x="16" y="34" width="32" height="8" fill="#d97706"/>
+  <rect x="22" y="26" width="7" height="8" fill="#f59e0b"/>
+  <rect x="35" y="26" width="7" height="8" fill="#f59e0b"/>
+  <rect x="29" y="22" width="6" height="8" fill="#38bdf8"/>
+  <rect x="20" y="46" width="24" height="4" fill="#fbbf24"/>
+</svg>
