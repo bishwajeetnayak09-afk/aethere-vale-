@@ -72,7 +72,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       )}
 
       {/* Measured contrast scrim */}
-      <div className="absolute inset-0 bg-gradient-to-r from-[#090d16]/95 via-[#090d16]/75 to-[#090d16]/25" />
+      <div className="absolute inset-0 bg-gradient-to-r from-[#090d16]/95 via-[#090d16]/72 to-[#090d16]/20" />
+      <div className="absolute inset-0 bg-gradient-to-b from-[#090d16]/85 via-transparent to-[#090d16]/45" />
 
       {/* Top-right compact audio & offline install */}
       <div className="absolute top-4 right-4 md:top-5 md:right-6 z-20 flex items-center gap-3">
