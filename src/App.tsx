@@ -86,13 +86,14 @@ export default function App() {
     gold: initialData.player.gold,
     zone: initialData.player.zone,
     cooldowns: [0, 0, 0, 0],
+    dodgeCooldown: 0,
     buffTimer: 0,
     interactPrompt: null,
     bossBar: null,
     worldTimeSeconds: initialData.world.worldTimeSeconds,
     dayNumber: initialData.world.dayNumber,
     playerDead: false,
-    objectiveHint: 'Hunt nearby monsters (0/4) — Attack with Space / Tap',
+    objectiveHint: 'Hunt monsters (0/4) — Space Attack · Shift Dodge',
   }));
 
   useEffect(() => {
@@ -515,6 +516,60 @@ export default function App() {
     forceUiRefresh();
   };
 
+  const handleTalkTopic = (npcId: string, topicKey: string, trustBonus: number) => {
+    const w = worldRef.current;
+    const npc = NPCS[npcId];
+    if (!npc) return;
+    const list = w.discussedTopics || [];
+    if (list.includes(topicKey)) return;
+    w.discussedTopics = [...list, topicKey];
+    if (trustBonus > 0) {
+      w.npcTrust[npcId] = Math.min(100, (w.npcTrust[npcId] || 0) + trustBonus);
+      soundEngine.playHeal();
+      pushToast(`${npc.name} appreciated your insight (+${trustBonus} Trust)`, 'gold');
+    }
+    persistNow();
+    forceUiRefresh();
+  };
+
+  const handleBuyFromNpc = (npcId: string, itemId: string, price: number) => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    const npc = NPCS[npcId];
+    const item = ITEMS[itemId];
+    if (!npc || !item) return;
+    if (p.gold < price) {
+      pushToast('Not enough Gold!', 'danger');
+      return;
+    }
+    p.gold -= price;
+    p.inventory = addItemToInventory(p.inventory, itemId, 1);
+    w.npcTrust[npcId] = Math.min(100, (w.npcTrust[npcId] || 0) + 1);
+    soundEngine.playCoin();
+    pushToast(`Traded ${price} G with ${npc.name} for ${item.name}`, 'gold');
+    persistNow();
+    forceUiRefresh();
+  };
+
+  const handleInnRest = () => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    if (p.gold < 15) {
+      pushToast('Need 15 Gold to rest at the Tavern!', 'danger');
+      return;
+    }
+    p.gold -= 15;
+    const st = getDerivedStats(p, w);
+    p.maxHp = st.maxHp;
+    p.maxMp = st.maxMp;
+    p.hp = st.maxHp;
+    p.mp = st.maxMp;
+    soundEngine.playHeal();
+    pushToast('Rested at the Tavern! HP & MP completely restored.', 'gold');
+    persistNow();
+    forceUiRefresh();
+  };
+
   const handleClaimQuest = (questId: string) => {
     const p = playerRef.current;
     const w = worldRef.current;
@@ -562,19 +617,19 @@ export default function App() {
 
   const travelTo = (zoneId: ZoneId) => {
     const spawnCoords: Partial<Record<ZoneId, [number, number]>> = {
-      solgard: [20, 14],
-      verdant: [20, 15],
-      ironpeak: [20, 15],
-      aurelia: [20, 14],
-      ashen: [20, 15],
-      housing: [20, 18],
-      guild_castle: [20, 18],
-      dungeon_warren: [20, 23],
-      dungeon_crypt: [20, 23],
-      dungeon_spire: [20, 23],
-      daily_raid: [20, 22],
+      solgard: [32, 24],
+      verdant: [32, 24],
+      ironpeak: [32, 24],
+      aurelia: [32, 24],
+      ashen: [32, 24],
+      housing: [32, 33],
+      guild_castle: [32, 35],
+      dungeon_warren: [32, 37],
+      dungeon_crypt: [32, 37],
+      dungeon_spire: [32, 37],
+      daily_raid: [32, 36],
     };
-    const [tx, ty] = spawnCoords[zoneId] || [20, 15];
+    const [tx, ty] = spawnCoords[zoneId] || [32, 24];
     engineRef.current?.teleportToZone(zoneId, tx, ty);
     setActiveModal(null);
     persistNow();
@@ -589,7 +644,7 @@ export default function App() {
         muted={muted}
         onToggleMute={toggleMute}
         onContinue={handleContinue}
-        onQuickPlay={() => handleStartNewHero('Aelric', 'human', 'warrior')}
+        onQuickPlay={(race, classId) => handleStartNewHero('Aelric', race, classId)}
         onNewGame={() => setScreen('CHAR_CREATE')}
         onImportSave={handleImportSave}
       />
@@ -627,12 +682,14 @@ export default function App() {
       <GameHUD
         hud={hud}
         player={playerRef.current}
+        world={worldRef.current}
         marriedNpcName={marriedNpcName}
         muted={muted}
         onToggleMute={toggleMute}
         onOpenModal={(m) => setActiveModal(m)}
         onTriggerSkill={(s) => engineRef.current?.triggerSkill(s)}
         onTriggerAttack={() => engineRef.current?.triggerAttack()}
+        onTriggerDodge={() => engineRef.current?.triggerDodge()}
         onTriggerInteract={() => engineRef.current?.triggerInteract()}
         onUseQuickPotion={handleQuickPotion}
         onRespawn={() => engineRef.current?.respawnPlayer()}
@@ -748,6 +805,10 @@ export default function App() {
             setProfessionTab('merchant');
             setActiveModal('professions');
           }}
+          onTalkTopic={handleTalkTopic}
+          onBuyFromNpc={handleBuyFromNpc}
+          onSellToNpc={handleSellItem}
+          onInnRest={handleInnRest}
         />
       )}
 

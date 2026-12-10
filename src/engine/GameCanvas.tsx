@@ -19,6 +19,7 @@ import {
 import {
   addItemToInventory,
   getDerivedStats,
+  getPlayerPowerAndAuthority,
   tickMarketPrices,
   updateQuestProgressOnKill,
 } from '../utils/rpgLogic';
@@ -36,6 +37,7 @@ export interface HudSnapshot {
   gold: number;
   zone: ZoneId;
   cooldowns: [number, number, number, number];
+  dodgeCooldown: number;
   buffTimer: number;
   interactPrompt: { label: string; kind: string } | null;
   bossBar: { name: string; tier: ItemTier; hp: number; maxHp: number } | null;
@@ -48,6 +50,7 @@ export interface HudSnapshot {
 export interface GameEngineHandle {
   triggerAttack: () => void;
   triggerSkill: (slot: 1 | 2 | 3 | 4) => void;
+  triggerDodge: () => void;
   triggerInteract: () => void;
   teleportToZone: (zone: ZoneId, tx?: number, ty?: number) => void;
   respawnPlayer: () => void;
@@ -85,6 +88,12 @@ interface ActiveEnemy {
   aoeX: number;
   aoeY: number;
   aoeRadius: number;
+  chargeWindup: number;
+  chargeDash: number;
+  chargeAngle: number;
+  chargeHitDealt: boolean;
+  bossEnraged: boolean;
+  bossVolleyCd: number;
   vx: number;
   vy: number;
   wanderTimer: number;
@@ -145,16 +154,17 @@ interface ActiveNode {
   respawnTimer: number;
 }
 
-interface AmbientWalker {
-  id: string;
+interface NpcMotionState {
   x: number;
   y: number;
-  vx: number;
-  vy: number;
-  timer: number;
-  shirt: string;
-  hair: string;
-  skin: string;
+  dir: 1 | -1;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  axis: 'x' | 'y';
+  speed: number;
+  pauseTimer: number;
 }
 
 export const GameCanvas: React.FC<GameCanvasProps> = ({
@@ -181,8 +191,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     slashes: SlashArc[];
     particles: Particle[];
     texts: FloatingText[];
-    walkers: AmbientWalker[];
+    npcMotion: Record<string, NpcMotionState>;
     cooldowns: [number, number, number, number];
+    dodgeCooldown: number;
+    dodgeTimer: number;
+    dodgeAngle: number;
+    invulnTimer: number;
+    trapDamageCd: number;
     basicAtkCd: number;
     stepTimer: number;
     buffAtkPct: number;
@@ -206,8 +221,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     slashes: [],
     particles: [],
     texts: [],
-    walkers: [],
+    npcMotion: {},
     cooldowns: [0, 0, 0, 0],
+    dodgeCooldown: 0,
+    dodgeTimer: 0,
+    dodgeAngle: 0,
+    invulnTimer: 0,
+    trapDamageCd: 0,
     basicAtkCd: 0,
     stepTimer: 0,
     buffAtkPct: 0,
@@ -257,7 +277,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         aoeWindup: 0,
         aoeX: 0,
         aoeY: 0,
-        aoeRadius: 72,
+        aoeRadius: 76,
+        chargeWindup: 0,
+        chargeDash: 0,
+        chargeAngle: 0,
+        chargeHitDealt: false,
+        bossEnraged: false,
+        bossVolleyCd: 2.5,
         vx: 0,
         vy: 0,
         wanderTimer: Math.random() * 2,
@@ -275,24 +301,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       respawnTimer: 0,
     }));
 
-    // Ambient townsfolk in kingdoms
-    const zoneDef = ZONES[zoneId];
-    if (zoneDef.type === 'kingdom') {
-      const colors = ['#38bdf8', '#f59e0b', '#34d399', '#e879f9', '#fb7185'];
-      sim.walkers = Array.from({ length: 5 }, (_, i) => ({
-        id: `w_${i}`,
-        x: (14 + (i * 3) % 12) * TILE_SIZE,
-        y: (12 + (i * 2) % 6) * TILE_SIZE,
-        vx: 0,
-        vy: 0,
-        timer: Math.random() * 2,
-        shirt: colors[i % colors.length],
-        hair: i % 2 === 0 ? '#334155' : '#92400e',
-        skin: '#f1c27d',
-      }));
-    } else {
-      sim.walkers = [];
-    }
+    // Real named NPCs, Patrolling Guards, Merchant Wagons & Gilded Noble Carriages
+    sim.npcMotion = {};
+    Object.values(NPCS).forEach((npc) => {
+      if (npc.zone !== zoneId) return;
+      const hx = npc.homeX * TILE_SIZE + 16;
+      const hy = npc.homeY * TILE_SIZE + 16;
+      const beat = npc.patrolBeat;
+      const dx = beat?.dx || 0;
+      const dy = beat?.dy || 0;
+      sim.npcMotion[npc.id] = {
+        x: hx,
+        y: hy,
+        dir: 1,
+        minX: Math.min(hx, hx + dx * TILE_SIZE),
+        maxX: Math.max(hx, hx + dx * TILE_SIZE),
+        minY: Math.min(hy, hy + dy * TILE_SIZE),
+        maxY: Math.max(hy, hy + dy * TILE_SIZE),
+        axis: Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y',
+        speed: beat?.speed || 0,
+        pauseTimer: 0,
+      };
+    });
   };
 
   const spawnBurst = (x: number, y: number, color: string, count = 10, speed = 110) => {
@@ -323,6 +353,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       life: big ? 1.15 : 0.85,
       big,
     });
+  };
+
+  const hurtPlayer = (rawDmg: number, big = false) => {
+    const sim = simRef.current;
+    const p = playerRef.current;
+    if (sim.dead) return;
+    if (sim.invulnTimer > 0) {
+      addFloatText(p.x, p.y - 24, 'DODGED!', '#38bdf8');
+      return;
+    }
+    const stats = getDerivedStats(p, worldRef.current);
+    const taken = Math.max(2, Math.round(rawDmg - stats.def * 0.52));
+    p.hp -= taken;
+    soundEngine.playHurt();
+    sim.shake = Math.max(sim.shake, big ? 8 : 4);
+    addFloatText(p.x, p.y - 20, `-${taken}`, big ? '#fb7185' : '#ef4444', big);
+    if (p.hp <= 0) {
+      p.hp = 0;
+      sim.dead = true;
+    }
   };
 
   const grantRewards = (expGain: number, goldGain: number, drops: { itemId: string; qty: number }[]) => {
@@ -380,8 +430,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     enemy.hp -= dmg;
     enemy.hitFlash = 0.14;
     if (!tmpl.isBoss) {
-      enemy.x += Math.cos(knockAngle) * 14;
-      enemy.y += Math.sin(knockAngle) * 14;
+      const kx = enemy.x + Math.cos(knockAngle) * 14;
+      const ky = enemy.y + Math.sin(knockAngle) * 14;
+      if (!isSolidAt(kx, ky, simRef.current.map)) {
+        enemy.x = kx;
+        enemy.y = ky;
+      }
+    }
+
+    // Trigger Phase 2 Enrage on Boss < 50% HP!
+    if (tmpl.isBoss && !enemy.bossEnraged && enemy.hp > 0 && enemy.hp <= enemy.maxHp * 0.5) {
+      enemy.bossEnraged = true;
+      soundEngine.playAscend();
+      simRef.current.shake = Math.max(simRef.current.shake, 9);
+      spawnBurst(enemy.x, enemy.y, '#ef4444', 24, 180);
+      addFloatText(enemy.x, enemy.y - 34, `${tmpl.name} ENRAGED!`, '#fb7185', true);
+      onToast(`${tmpl.name} entered Phase 2 Enrage!`, 'danger');
     }
 
     soundEngine.playHit(isCrit);
@@ -401,7 +465,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       simRef.current.shake = Math.max(simRef.current.shake, tmpl.isBoss ? 10 : 5);
       spawnBurst(enemy.x, enemy.y, tmpl.accent, 22, 160);
 
-      // Loot rolls
       const drops: { itemId: string; qty: number }[] = [];
       const raidLvl = w.guildBuildings.find((b) => b.id === 'raid_portal')?.level || 1;
       const luckBonus = (raidLvl - 1) * 0.08;
@@ -442,7 +505,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (preferCursor && mouseWorldRef.current.active) {
       return Math.atan2(mouseWorldRef.current.y - p.y, mouseWorldRef.current.x - p.x);
     }
-    let bestDist = 280;
+    let bestDist = 300;
     let bestAngle = sim.aimAngle;
     sim.enemies.forEach((e) => {
       if (!e.alive) return;
@@ -453,6 +516,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
     });
     return bestAngle;
+  };
+
+  const performDodge = () => {
+    const sim = simRef.current;
+    if (sim.dead || pausedRef.current || sim.dodgeCooldown > 0 || sim.dodgeTimer > 0) return;
+
+    const p = playerRef.current;
+    const keys = keysRef.current;
+    let mx = touchVecRef.current.x;
+    let my = touchVecRef.current.y;
+    if (keys['w'] || keys['arrowup']) my -= 1;
+    if (keys['s'] || keys['arrowdown']) my += 1;
+    if (keys['a'] || keys['arrowleft']) mx -= 1;
+    if (keys['d'] || keys['arrowright']) mx += 1;
+
+    const mag = Math.hypot(mx, my);
+    sim.dodgeAngle = mag > 0.1 ? Math.atan2(my, mx) : sim.aimAngle;
+    sim.dodgeTimer = 0.24;
+    sim.invulnTimer = 0.36;
+    sim.dodgeCooldown = 2.0;
+    soundEngine.playSwing();
+    spawnBurst(p.x, p.y, '#38bdf8', 10, 110);
   };
 
   const performBasicAttack = (preferCursor = false) => {
@@ -496,12 +581,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       sim.projectiles.push({
         x: p.x + Math.cos(angle) * 14,
         y: p.y + Math.sin(angle) * 14,
-        vx: Math.cos(angle) * 420,
-        vy: Math.sin(angle) * 420,
+        vx: Math.cos(angle) * 430,
+        vy: Math.sin(angle) * 430,
         radius: 6,
         damage: dmg,
         color: cls.primaryColor,
-        life: 0.75,
+        life: 0.78,
       });
     }
   };
@@ -543,24 +628,25 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       sim.enemies.forEach((e) => {
         if (!e.alive) return;
         const dist = Math.hypot(e.x - p.x, e.y - p.y);
-        if (dist <= 88) damageEnemy(e, power, Math.atan2(e.y - p.y, e.x - p.x));
+        if (dist <= 92) damageEnemy(e, power, Math.atan2(e.y - p.y, e.x - p.x));
       });
     } else if (skill.type === 'projectile') {
       soundEngine.playCast();
       sim.projectiles.push({
         x: p.x + Math.cos(angle) * 16,
         y: p.y + Math.sin(angle) * 16,
-        vx: Math.cos(angle) * 460,
-        vy: Math.sin(angle) * 460,
+        vx: Math.cos(angle) * 470,
+        vy: Math.sin(angle) * 470,
         radius: 10,
         damage: power,
         color: skill.color,
         life: 0.9,
-        aoeRadius: 68,
+        aoeRadius: 72,
       });
     } else if (skill.type === 'dash') {
       soundEngine.playSwing();
-      const dashDist = 110;
+      sim.invulnTimer = Math.max(sim.invulnTimer, 0.35);
+      const dashDist = 115;
       const targetX = p.x + Math.cos(angle) * dashDist;
       const targetY = p.y + Math.sin(angle) * dashDist;
       if (!isSolidAt(targetX, targetY, sim.map)) {
@@ -570,7 +656,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       spawnBurst(p.x, p.y, skill.color, 16, 150);
       sim.enemies.forEach((e) => {
         if (!e.alive) return;
-        if (Math.hypot(e.x - p.x, e.y - p.y) <= 84) {
+        if (Math.hypot(e.x - p.x, e.y - p.y) <= 88) {
           damageEnemy(e, power, angle);
         }
       });
@@ -578,10 +664,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       soundEngine.playCast();
       sim.shake = Math.max(sim.shake, 7);
       spawnBurst(p.x, p.y, skill.color, 26, 200);
-      sim.slashes.push({ x: p.x, y: p.y, angle: 0, radius: 112, color: skill.color, life: 0.28, maxLife: 0.28 });
+      sim.slashes.push({ x: p.x, y: p.y, angle: 0, radius: 115, color: skill.color, life: 0.28, maxLife: 0.28 });
       sim.enemies.forEach((e) => {
         if (!e.alive) return;
-        if (Math.hypot(e.x - p.x, e.y - p.y) <= 125) {
+        if (Math.hypot(e.x - p.x, e.y - p.y) <= 130) {
           damageEnemy(e, power, Math.atan2(e.y - p.y, e.x - p.x));
         }
       });
@@ -623,14 +709,42 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
     };
 
-    // NPCs in zone (plus Married Spouse inside Housing!)
+    // NPCs in zone (plus Married Spouse inside Housing, using live carriage/patrol coordinates!)
     Object.values(NPCS).forEach((npc) => {
       const inZone = npc.zone === sim.zoneId || (sim.zoneId === 'housing' && w.marriedNpcId === npc.id);
       if (!inZone) return;
-      const nx = (sim.zoneId === 'housing' ? 23 : npc.homeX) * TILE_SIZE + 16;
-      const ny = (sim.zoneId === 'housing' ? 12 : npc.homeY) * TILE_SIZE + 16;
+      const mot = sim.zoneId === 'housing' ? undefined : sim.npcMotion[npc.id];
+      const nx = mot ? mot.x : (sim.zoneId === 'housing' ? 36 : npc.homeX) * TILE_SIZE + 16;
+      const ny = mot ? mot.y : (sim.zoneId === 'housing' ? 18 : npc.homeY) * TILE_SIZE + 16;
       const d = Math.hypot(p.x - nx, p.y - ny);
-      consider(d, 64, `Talk to ${npc.name}`, 'npc', () => onOpenNpc(npc.id));
+      const isVehicle = npc.transport === 'carriage' || npc.transport === 'wagon';
+      const prompt =
+        npc.transport === 'carriage'
+          ? `Hail ${npc.name}'s Carriage`
+          : npc.transport === 'wagon'
+          ? `Browse ${npc.name}'s Wagon`
+          : `Talk to ${npc.name}`;
+      consider(d, isVehicle ? 78 : 64, prompt, 'npc', () => onOpenNpc(npc.id));
+    });
+
+    // Treasure Chests
+    const opened = w.openedChests || [];
+    sim.map.chests.forEach((ch) => {
+      if (opened.includes(ch.id)) return;
+      const cx = ch.x * TILE_SIZE + 16;
+      const cy = ch.y * TILE_SIZE + 16;
+      consider(Math.hypot(p.x - cx, p.y - cy), 58, `Open ${ch.label}`, 'chest', () => {
+        w.openedChests = [...(w.openedChests || []), ch.id];
+        p.gold += ch.gold;
+        ch.items.forEach((it) => {
+          p.inventory = addItemToInventory(p.inventory, it.itemId, it.qty);
+        });
+        soundEngine.playAscend();
+        spawnBurst(cx, cy, TIER_COLORS[ch.tier].hex, 24, 150);
+        addFloatText(cx, cy - 18, `+${ch.gold} G!`, '#fbbf24', true);
+        onToast(`Looted ${ch.label}: +${ch.gold} G & ${ch.items.map((i) => `${i.qty}x ${ITEMS[i.itemId]?.name}`).join(', ')}`, 'legend');
+        onStateMutated();
+      });
     });
 
     // Stations
@@ -674,7 +788,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     return best as { dist: number; label: string; kind: string; action: () => void } | null;
   };
 
-  const teleportToZone = (zoneId: ZoneId, tx = 20, ty = 15) => {
+  const teleportToZone = (zoneId: ZoneId, tx = 32, ty = 24) => {
     const p = playerRef.current;
     p.zone = zoneId;
     p.x = tx * TILE_SIZE + 16;
@@ -684,7 +798,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
     populateZone(zoneId);
     soundEngine.playCast();
-    onToast(`Entered ${ZONES[zoneId].name}`, 'info');
+    const zDef = ZONES[zoneId];
+    if (zDef.type === 'dungeon' || zDef.type === 'raid') {
+      onToast(`Entered ${zDef.name} — No Auto-Regen! Rely on Potions, Food & Skills.`, 'danger');
+    } else {
+      onToast(`Entered ${zDef.name}`, 'info');
+    }
     onStateMutated();
   };
 
@@ -694,12 +813,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     p.hp = stats.maxHp;
     p.mp = stats.maxMp;
     simRef.current.dead = false;
-    teleportToZone('solgard', 20, 14);
+    teleportToZone('solgard', 32, 24);
   };
 
   useImperativeHandle(engineRef, () => ({
     triggerAttack: performBasicAttack,
     triggerSkill: performSkill,
+    triggerDodge: performDodge,
     triggerInteract: () => {
       const target = findNearestInteractable();
       if (target) target.action();
@@ -716,7 +836,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const row = Math.floor(py / TILE_SIZE);
     if (col < 0 || col >= MAP_COLS || row < 0 || row >= MAP_ROWS) return true;
     const t = map.tiles[row][col];
-    return t === 'wall' || t === 'water' || t === 'lava';
+    return t === 'wall' || t === 'water' || t === 'lava' || t === 'tree';
   }
 
   useEffect(() => {
@@ -736,6 +856,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       if (k === ' ') {
         performBasicAttack(false);
+      } else if (k === 'shift') {
+        performDodge();
       } else if (k === '1') {
         performSkill(1);
       } else if (k === '2') {
@@ -777,6 +899,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       const dt = Math.min(rawDt, 0.05);
+      const timeSec = now / 1000;
 
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -806,11 +929,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           sim.hitstop -= dt;
         } else if (!sim.dead) {
           // Real-time World Clock & Market Prices
-          w.worldTimeSeconds += dt * 4; // 1 game hour every 15 real seconds
+          w.worldTimeSeconds += dt * 4;
           if (w.worldTimeSeconds >= 1440) {
             w.worldTimeSeconds -= 1440;
             w.dayNumber += 1;
-            // Daily Homestead & Spouse perks
             const hasPlanter = w.housingSlots.some((s) => s.furnitureId === 'furn_garden');
             if (hasPlanter) {
               p.inventory = addItemToInventory(p.inventory, 'moonbloom', 2);
@@ -832,46 +954,76 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
           // Cooldowns & Regen
           sim.basicAtkCd = Math.max(0, sim.basicAtkCd - dt);
+          sim.dodgeCooldown = Math.max(0, sim.dodgeCooldown - dt);
+          sim.invulnTimer = Math.max(0, sim.invulnTimer - dt);
+          sim.trapDamageCd = Math.max(0, sim.trapDamageCd - dt);
           for (let i = 0; i < 4; i++) sim.cooldowns[i] = Math.max(0, sim.cooldowns[i] - dt);
           if (sim.buffTimer > 0) {
             sim.buffTimer -= dt;
             if (sim.buffTimer <= 0) sim.buffAtkPct = 0;
           }
-          p.hp = Math.min(stats.maxHp, p.hp + stats.hpRegenPerSec * dt);
-          p.mp = Math.min(stats.maxMp, p.mp + stats.mpRegenPerSec * dt);
+          if (sim.zoneId === 'housing') {
+            p.hp = Math.min(stats.maxHp, p.hp + stats.hpRegenPerSec * dt);
+            p.mp = Math.min(stats.maxMp, p.mp + stats.mpRegenPerSec * dt);
+          }
           p.maxHp = stats.maxHp;
           p.maxMp = stats.maxMp;
 
-          // Movement (Keyboard + Touch Joystick)
-          let mx = touchVecRef.current.x;
-          let my = touchVecRef.current.y;
-          const keys = keysRef.current;
-          if (keys['w'] || keys['arrowup']) my -= 1;
-          if (keys['s'] || keys['arrowdown']) my += 1;
-          if (keys['a'] || keys['arrowleft']) mx -= 1;
-          if (keys['d'] || keys['arrowright']) mx += 1;
-
-          const mag = Math.hypot(mx, my);
-          if (mag > 0.08) {
-            const scale = mag > 1 ? 1 / mag : 1;
-            const vx = mx * scale;
-            const vy = my * scale;
-            const nx = p.x + vx * stats.speed * dt;
-            const ny = p.y + vy * stats.speed * dt;
+          // Movement (Dodge Roll override or Normal Move)
+          if (sim.dodgeTimer > 0) {
+            sim.dodgeTimer -= dt;
+            const dashSpd = stats.speed * 2.7;
+            const nx = p.x + Math.cos(sim.dodgeAngle) * dashSpd * dt;
+            const ny = p.y + Math.sin(sim.dodgeAngle) * dashSpd * dt;
             if (!isSolidAt(nx, p.y, sim.map)) p.x = nx;
             if (!isSolidAt(p.x, ny, sim.map)) p.y = ny;
+          } else {
+            let mx = touchVecRef.current.x;
+            let my = touchVecRef.current.y;
+            const keys = keysRef.current;
+            if (keys['w'] || keys['arrowup']) my -= 1;
+            if (keys['s'] || keys['arrowdown']) my += 1;
+            if (keys['a'] || keys['arrowleft']) mx -= 1;
+            if (keys['d'] || keys['arrowright']) mx += 1;
 
-            if (Math.abs(vx) > Math.abs(vy)) {
-              sim.facing = vx > 0 ? 'right' : 'left';
-            } else {
-              sim.facing = vy > 0 ? 'down' : 'up';
+            const mag = Math.hypot(mx, my);
+            if (mag > 0.08) {
+              const scale = mag > 1 ? 1 / mag : 1;
+              const vx = mx * scale;
+              const vy = my * scale;
+              const nx = p.x + vx * stats.speed * dt;
+              const ny = p.y + vy * stats.speed * dt;
+              if (!isSolidAt(nx, p.y, sim.map)) p.x = nx;
+              if (!isSolidAt(p.x, ny, sim.map)) p.y = ny;
+
+              if (Math.abs(vx) > Math.abs(vy)) {
+                sim.facing = vx > 0 ? 'right' : 'left';
+              } else {
+                sim.facing = vy > 0 ? 'down' : 'up';
+              }
+              sim.aimAngle = Math.atan2(vy, vx);
+              sim.walkPhase += dt * 9;
+              sim.stepTimer -= dt;
+              if (sim.stepTimer <= 0) {
+                sim.stepTimer = 0.28;
+                soundEngine.playStep();
+              }
             }
-            sim.aimAngle = Math.atan2(vy, vx);
-            sim.walkPhase += dt * 9;
-            sim.stepTimer -= dt;
-            if (sim.stepTimer <= 0) {
-              sim.stepTimer = 0.28;
-              soundEngine.playStep();
+          }
+
+          // Floor Traps Collision
+          if (sim.trapDamageCd <= 0 && sim.map.traps.length > 0) {
+            const pCol = Math.floor(p.x / TILE_SIZE);
+            const pRow = Math.floor(p.y / TILE_SIZE);
+            for (const tr of sim.map.traps) {
+              if (tr.x === pCol && tr.y === pRow) {
+                const cycle = ((timeSec + tr.phase) % tr.period) / tr.period;
+                if (cycle >= 0.72) {
+                  sim.trapDamageCd = 0.65;
+                  hurtPlayer(Math.round(stats.maxHp * 0.14 + 12), true);
+                  break;
+                }
+              }
             }
           }
 
@@ -905,22 +1057,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               }
             } else if (!hit && pr.fromEnemy) {
               if (Math.hypot(p.x - pr.x, p.y - pr.y) <= pr.radius + 14) {
-                const taken = Math.max(2, Math.round(pr.damage - stats.def * 0.5));
-                p.hp -= taken;
-                soundEngine.playHurt();
-                sim.shake = Math.max(sim.shake, 5);
-                addFloatText(p.x, p.y - 20, `-${taken}`, '#ef4444');
-                if (p.hp <= 0) {
-                  p.hp = 0;
-                  sim.dead = true;
-                }
+                hurtPlayer(pr.damage);
                 hit = true;
               }
             }
             if (hit) sim.projectiles.splice(i, 1);
           }
 
-          // Enemies AI
+          // Enemies AI (Melee, Ranged, Charger, Phase 2 Bosses!)
           sim.enemies.forEach((e) => {
             const tmpl = ENEMY_TEMPLATES[e.templateId];
             if (!e.alive) {
@@ -928,6 +1072,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               if (e.respawnTimer <= 0) {
                 e.alive = true;
                 e.hp = e.maxHp;
+                e.bossEnraged = false;
+                e.chargeWindup = 0;
+                e.chargeDash = 0;
+                e.aoeWindup = 0;
                 e.x = e.spawnX;
                 e.y = e.spawnY;
               }
@@ -935,68 +1083,152 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
             e.hitFlash = Math.max(0, e.hitFlash - dt);
             e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+            e.bossVolleyCd = Math.max(0, e.bossVolleyCd - dt);
 
             const distToPlayer = Math.hypot(p.x - e.x, p.y - e.y);
+            const speedMult = e.bossEnraged ? 1.24 : 1.0;
+
+            // Boss Radial Volley in Phase 2 (Enraged!)
+            if (tmpl.isBoss && e.bossEnraged && distToPlayer < 380 && e.bossVolleyCd <= 0) {
+              e.bossVolleyCd = 3.8;
+              const bolts = 10;
+              for (let k = 0; k < bolts; k++) {
+                const ang = (Math.PI * 2 * k) / bolts + (timeSec % 1);
+                sim.projectiles.push({
+                  x: e.x,
+                  y: e.y,
+                  vx: Math.cos(ang) * 230,
+                  vy: Math.sin(ang) * 230,
+                  radius: 7,
+                  damage: tmpl.atk * 0.85,
+                  color: tmpl.projectileColor || tmpl.accent,
+                  life: 1.8,
+                  fromEnemy: true,
+                });
+              }
+              spawnBurst(e.x, e.y, tmpl.accent, 14, 150);
+            }
 
             // Boss Telegraphed AoE Slam
             if (tmpl.isBoss && e.aoeWindup > 0) {
               e.aoeWindup -= dt;
               if (e.aoeWindup <= 0) {
-                spawnBurst(e.aoeX, e.aoeY, '#c084fc', 26, 200);
+                spawnBurst(e.aoeX, e.aoeY, '#c084fc', 28, 210);
                 sim.shake = Math.max(sim.shake, 9);
                 if (Math.hypot(p.x - e.aoeX, p.y - e.aoeY) <= e.aoeRadius) {
-                  const taken = Math.max(6, Math.round(tmpl.atk * 1.45 - stats.def * 0.5));
-                  p.hp -= taken;
-                  soundEngine.playHurt();
-                  addFloatText(p.x, p.y - 22, `-${taken}`, '#fb7185', true);
-                  if (p.hp <= 0) {
-                    p.hp = 0;
-                    sim.dead = true;
-                  }
+                  hurtPlayer(tmpl.atk * (e.bossEnraged ? 1.65 : 1.45), true);
                 }
               }
               return;
             }
 
-            // Windup attack
+            // Charger Active Dash
+            if (e.chargeDash > 0) {
+              e.chargeDash -= dt;
+              const dashSpd = tmpl.speed * 3.1 * speedMult;
+              const nx = e.x + Math.cos(e.chargeAngle) * dashSpd * dt;
+              const ny = e.y + Math.sin(e.chargeAngle) * dashSpd * dt;
+              if (!isSolidAt(nx, e.y, sim.map)) e.x = nx;
+              if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
+              if (!e.chargeHitDealt && Math.hypot(p.x - e.x, p.y - e.y) <= tmpl.radius + 18) {
+                e.chargeHitDealt = true;
+                hurtPlayer(tmpl.atk * 1.35, true);
+              }
+              return;
+            }
+
+            // Charger Telegraph Windup
+            if (e.chargeWindup > 0) {
+              e.chargeWindup -= dt;
+              if (e.chargeWindup <= 0) {
+                e.chargeDash = 0.28;
+                e.chargeHitDealt = false;
+                e.attackCooldown = 2.6;
+              }
+              return;
+            }
+
+            // Melee / Ranged Attack Windup
             if (e.windupTimer > 0) {
               e.windupTimer -= dt;
               if (e.windupTimer <= 0) {
-                if (distToPlayer <= tmpl.radius + 40) {
-                  const taken = Math.max(1, Math.round(tmpl.atk - stats.def * 0.55));
-                  p.hp -= taken;
-                  soundEngine.playHurt();
-                  sim.shake = Math.max(sim.shake, 4);
-                  addFloatText(p.x, p.y - 18, `-${taken}`, '#ef4444');
-                  if (p.hp <= 0) {
-                    p.hp = 0;
-                    sim.dead = true;
+                if (tmpl.behavior === 'ranged') {
+                  const ang = Math.atan2(p.y - e.y, p.x - e.x);
+                  const shots = tmpl.isBoss ? [-0.22, 0, 0.22] : [0];
+                  shots.forEach((off) => {
+                    sim.projectiles.push({
+                      x: e.x + Math.cos(ang + off) * 14,
+                      y: e.y + Math.sin(ang + off) * 14,
+                      vx: Math.cos(ang + off) * 270,
+                      vy: Math.sin(ang + off) * 270,
+                      radius: 6,
+                      damage: tmpl.atk,
+                      color: tmpl.projectileColor || '#fb923c',
+                      life: 1.5,
+                      fromEnemy: true,
+                    });
+                  });
+                  e.attackCooldown = tmpl.isBoss ? 1.7 : 2.1;
+                } else {
+                  if (distToPlayer <= tmpl.radius + 42) {
+                    hurtPlayer(tmpl.atk);
                   }
+                  e.attackCooldown = tmpl.isBoss ? 1.25 : 1.1;
                 }
-                e.attackCooldown = tmpl.isBoss ? 1.4 : 1.15;
               }
               return;
             }
 
-            if (distToPlayer < (tmpl.isBoss ? 310 : 220)) {
-              if (tmpl.isBoss && e.attackCooldown <= 0 && Math.random() < 0.025) {
-                e.aoeWindup = 1.05;
+            const aggroRange = tmpl.isBoss ? 360 : 270;
+            if (distToPlayer < aggroRange) {
+              // Boss AoE Slam decision
+              if (tmpl.isBoss && e.attackCooldown <= 0 && Math.random() < (e.bossEnraged ? 0.045 : 0.025)) {
+                e.aoeWindup = e.bossEnraged ? 0.85 : 1.05;
                 e.aoeX = p.x;
                 e.aoeY = p.y;
-                e.aoeRadius = 78;
-                e.attackCooldown = 3.2;
+                e.aoeRadius = e.bossEnraged ? 88 : 78;
+                e.attackCooldown = e.bossEnraged ? 2.4 : 3.2;
                 return;
               }
 
-              if (distToPlayer <= tmpl.radius + 26 && e.attackCooldown <= 0) {
-                e.windupTimer = 0.42;
-                e.windupMax = 0.42;
-              } else if (distToPlayer > tmpl.radius + 20) {
-                const ang = Math.atan2(p.y - e.y, p.x - e.x);
-                const nx = e.x + Math.cos(ang) * tmpl.speed * dt;
-                const ny = e.y + Math.sin(ang) * tmpl.speed * dt;
-                if (!isSolidAt(nx, e.y, sim.map)) e.x = nx;
-                if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
+              // Ranged AI
+              if (tmpl.behavior === 'ranged') {
+                if (distToPlayer < 120) {
+                  // Kite away slightly
+                  const ang = Math.atan2(e.y - p.y, e.x - p.x);
+                  const nx = e.x + Math.cos(ang) * tmpl.speed * dt;
+                  const ny = e.y + Math.sin(ang) * tmpl.speed * dt;
+                  if (!isSolidAt(nx, e.y, sim.map)) e.x = nx;
+                  if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
+                } else if (distToPlayer <= 260 && e.attackCooldown <= 0) {
+                  e.windupTimer = 0.55;
+                  e.windupMax = 0.55;
+                  return;
+                } else if (distToPlayer > 250) {
+                  const ang = Math.atan2(p.y - e.y, p.x - e.x);
+                  const nx = e.x + Math.cos(ang) * tmpl.speed * dt;
+                  const ny = e.y + Math.sin(ang) * tmpl.speed * dt;
+                  if (!isSolidAt(nx, e.y, sim.map)) e.x = nx;
+                  if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
+                }
+              } else {
+                // Charger decision
+                if (tmpl.behavior === 'charger' && distToPlayer > 80 && distToPlayer <= 215 && e.attackCooldown <= 0 && Math.random() < 0.03) {
+                  e.chargeWindup = 0.7;
+                  e.chargeAngle = Math.atan2(p.y - e.y, p.x - e.x);
+                  return;
+                }
+
+                if (distToPlayer <= tmpl.radius + 26 && e.attackCooldown <= 0) {
+                  e.windupTimer = 0.42;
+                  e.windupMax = 0.42;
+                } else if (distToPlayer > tmpl.radius + 20) {
+                  const ang = Math.atan2(p.y - e.y, p.x - e.x);
+                  const nx = e.x + Math.cos(ang) * tmpl.speed * speedMult * dt;
+                  const ny = e.y + Math.sin(ang) * tmpl.speed * speedMult * dt;
+                  if (!isSolidAt(nx, e.y, sim.map)) e.x = nx;
+                  if (!isSolidAt(e.x, ny, sim.map)) e.y = ny;
+                }
               }
             } else {
               // Gentle patrol
@@ -1009,7 +1241,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               }
               const nx = e.x + e.vx * dt;
               const ny = e.y + e.vy * dt;
-              if (Math.hypot(nx - e.spawnX, ny - e.spawnY) < 85 && !isSolidAt(nx, ny, sim.map)) {
+              if (Math.hypot(nx - e.spawnX, ny - e.spawnY) < 95 && !isSolidAt(nx, ny, sim.map)) {
                 e.x = nx;
                 e.y = ny;
               }
@@ -1024,23 +1256,50 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
           });
 
-          // Ambient Walkers
-          sim.walkers.forEach((wk) => {
-            wk.timer -= dt;
-            if (wk.timer <= 0) {
-              wk.timer = 1.5 + Math.random() * 2.5;
-              const a = Math.random() * Math.PI * 2;
-              wk.vx = Math.cos(a) * 32;
-              wk.vy = Math.sin(a) * 32;
+          // Named Citizens, Gate Guards, Merchant Wagons & Gilded Noble Carriages
+          Object.values(NPCS).forEach((npc) => {
+            if (npc.zone !== sim.zoneId) return;
+            const mot = sim.npcMotion[npc.id];
+            if (!mot || mot.speed <= 0) return;
+            const distToPlayer = Math.hypot(p.x - mot.x, p.y - mot.y);
+            if (distToPlayer < 78) {
+              mot.pauseTimer = 0.65;
+              return;
             }
-            const nx = wk.x + wk.vx * dt;
-            const ny = wk.y + wk.vy * dt;
-            if (!isSolidAt(nx, ny, sim.map)) {
-              wk.x = nx;
-              wk.y = ny;
+            if (mot.pauseTimer > 0) {
+              mot.pauseTimer -= dt;
+              return;
+            }
+            if (mot.axis === 'x') {
+              const nx = mot.x + mot.dir * mot.speed * dt;
+              if (nx >= mot.maxX) {
+                mot.x = mot.maxX;
+                mot.dir = -1;
+                mot.pauseTimer = 0.8;
+              } else if (nx <= mot.minX) {
+                mot.x = mot.minX;
+                mot.dir = 1;
+                mot.pauseTimer = 0.8;
+              } else if (!isSolidAt(nx, mot.y, sim.map)) {
+                mot.x = nx;
+              } else {
+                mot.dir = mot.dir === 1 ? -1 : 1;
+              }
             } else {
-              wk.vx *= -1;
-              wk.vy *= -1;
+              const ny = mot.y + mot.dir * mot.speed * dt;
+              if (ny >= mot.maxY) {
+                mot.y = mot.maxY;
+                mot.dir = -1;
+                mot.pauseTimer = 0.8;
+              } else if (ny <= mot.minY) {
+                mot.y = mot.minY;
+                mot.dir = 1;
+                mot.pauseTimer = 0.8;
+              } else if (!isSolidAt(mot.x, ny, sim.map)) {
+                mot.y = ny;
+              } else {
+                mot.dir = mot.dir === 1 ? -1 : 1;
+              }
             }
           });
         }
@@ -1087,28 +1346,52 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ctx.translate(-Math.round(sim.camX + shakeX), -Math.round(sim.camY + shakeY));
 
       const zoneDef = ZONES[sim.zoneId];
-      const timeSec = now / 1000;
 
-      // Draw Tiles
-      for (let r = 0; r < MAP_ROWS; r++) {
-        for (let c = 0; c < MAP_COLS; c++) {
+      // Cull visible tiles for silky 60fps across 64x44 maps
+      const minC = Math.max(0, Math.floor(sim.camX / TILE_SIZE) - 1);
+      const maxC = Math.min(MAP_COLS - 1, Math.ceil((sim.camX + cw) / TILE_SIZE) + 1);
+      const minR = Math.max(0, Math.floor(sim.camY / TILE_SIZE) - 1);
+      const maxR = Math.min(MAP_ROWS - 1, Math.ceil((sim.camY + ch) / TILE_SIZE) + 1);
+
+      for (let r = minR; r <= maxR; r++) {
+        for (let c = minC; c <= maxC; c++) {
           const t = sim.map.tiles[r][c];
           const tx = c * TILE_SIZE;
           const ty = r * TILE_SIZE;
           const checker = (r + c) % 2 === 0;
 
-          if (t === 'ground') {
+          if (t === 'ground' || t === 'tree') {
             ctx.fillStyle = zoneDef.groundColor;
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
             if (checker) {
               ctx.fillStyle = 'rgba(255,255,255,0.03)';
               ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
             }
+            if (t === 'tree') {
+              ctx.fillStyle = 'rgba(0,0,0,0.28)';
+              ctx.fillRect(tx + 4, ty + 24, 24, 6);
+              ctx.fillStyle = '#78350f';
+              ctx.fillRect(tx + 12, ty + 18, 8, 10);
+              ctx.fillStyle = sim.zoneId === 'verdant' ? '#15803d' : '#166534';
+              ctx.fillRect(tx + 4, ty + 6, 24, 14);
+              ctx.fillStyle = sim.zoneId === 'verdant' ? '#22c55e' : '#15803d';
+              ctx.fillRect(tx + 7, ty + 2, 18, 10);
+            }
           } else if (t === 'path') {
             ctx.fillStyle = '#786248';
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = checker ? '#69533b' : '#856e52';
             ctx.fillRect(tx + 4, ty + 4, 8, 6);
+          } else if (t === 'bridge') {
+            ctx.fillStyle = '#92400e';
+            ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+            ctx.fillStyle = '#78350f';
+            ctx.fillRect(tx, ty + 7, TILE_SIZE, 2);
+            ctx.fillRect(tx, ty + 17, TILE_SIZE, 2);
+            ctx.fillRect(tx, ty + 27, TILE_SIZE, 2);
+            ctx.fillStyle = '#b45309';
+            ctx.fillRect(tx, ty, 3, TILE_SIZE);
+            ctx.fillRect(tx + TILE_SIZE - 3, ty, 3, TILE_SIZE);
           } else if (t === 'floor') {
             ctx.fillStyle = zoneDef.accentTileColor;
             ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
@@ -1139,15 +1422,354 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
       }
 
+      // Draw Architecture Props (Castles, Houses, Manors, Thrones, Wells, Lamps, Crops)
+      sim.map.props.forEach((pr) => {
+        const px = pr.x * TILE_SIZE;
+        const py = pr.y * TILE_SIZE;
+        if (pr.kind === 'castle_tower') {
+          // 2x2 fortified stone watchtower with battlements & waving flag
+          ctx.fillStyle = 'rgba(0,0,0,0.3)';
+          ctx.fillRect(px + 2, py + 58, 60, 8);
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(px + 4, py - 4, 56, 66);
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(px + 8, py, 48, 56);
+          // Battlement crenels
+          ctx.fillStyle = '#334155';
+          for (let b = 0; b < 4; b++) {
+            ctx.fillRect(px + 4 + b * 15, py - 10, 10, 8);
+          }
+          // Arrow slits & arched oak door
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(px + 18, py + 12, 4, 12);
+          ctx.fillRect(px + 42, py + 12, 4, 12);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 24, py + 42, 16, 20);
+          ctx.fillStyle = '#451a03';
+          ctx.fillRect(px + 26, py + 44, 12, 18);
+          // Kingdom banner & roof flagpole
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillRect(px + 31, py - 24, 2, 16);
+          const wave = Math.sin(timeSec * 4 + pr.x) > 0 ? 1 : 0;
+          ctx.fillStyle = pr.color || '#dc2626';
+          ctx.fillRect(px + 33, py - 24 + wave, 14, 9);
+        } else if (pr.kind === 'house_manor') {
+          // 3x2 grand Noble Stone Manor
+          ctx.fillStyle = 'rgba(0,0,0,0.28)';
+          ctx.fillRect(px + 2, py + 58, 92, 8);
+          // Stone facade
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillRect(px + 4, py + 24, 88, 38);
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillRect(px + 4, py + 54, 88, 8);
+          // Pitched noble slate roof
+          ctx.fillStyle = pr.color || '#4338ca';
+          ctx.fillRect(px, py + 4, 96, 22);
+          ctx.fillStyle = 'rgba(255,255,255,0.14)';
+          ctx.fillRect(px + 6, py - 2, 84, 8);
+          // Chimney
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(px + 74, py - 10, 10, 14);
+          // Arched grand door & warm glowing windows
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 40, py + 38, 16, 24);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(px + 44, py + 48, 3, 3);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(px + 14, py + 34, 14, 12);
+          ctx.fillRect(px + 68, py + 34, 14, 12);
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(px + 20, py + 34, 2, 12);
+          ctx.fillRect(px + 74, py + 34, 2, 12);
+        } else if (pr.kind === 'house_cottage') {
+          // 2x2 cozy timber-and-plaster Commoner Cottage
+          ctx.fillStyle = 'rgba(0,0,0,0.25)';
+          ctx.fillRect(px + 2, py + 58, 60, 7);
+          // Timber & plaster walls
+          ctx.fillStyle = '#e7e5e4';
+          ctx.fillRect(px + 4, py + 26, 56, 36);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 4, py + 26, 4, 36);
+          ctx.fillRect(px + 56, py + 26, 4, 36);
+          ctx.fillRect(px + 4, py + 42, 56, 3);
+          // Sloped roof
+          ctx.fillStyle = pr.color || '#b45309';
+          ctx.fillRect(px + 1, py + 8, 62, 20);
+          ctx.fillStyle = 'rgba(0,0,0,0.15)';
+          ctx.fillRect(px + 1, py + 24, 62, 4);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 48, py - 2, 8, 12); // Chimney
+          // Door & glowing window
+          ctx.fillStyle = '#92400e';
+          ctx.fillRect(px + 14, py + 42, 12, 20);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(px + 38, py + 38, 10, 10);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 42, py + 38, 2, 10);
+        } else if (pr.kind === 'well') {
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(px + 5, py + 14, 22, 14);
+          ctx.fillStyle = '#0284c7';
+          ctx.fillRect(px + 8, py + 16, 16, 6);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 6, py + 4, 3, 14);
+          ctx.fillRect(px + 23, py + 4, 3, 14);
+          ctx.fillStyle = '#92400e';
+          ctx.fillRect(px + 4, py + 2, 24, 5);
+        } else if (pr.kind === 'lamp') {
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(px + 14, py + 10, 4, 20);
+          ctx.fillRect(px + 11, py + 27, 10, 3);
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.25)';
+          ctx.beginPath();
+          ctx.arc(px + 16, py + 9, 12, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(px + 12, py + 5, 8, 8);
+        } else if (pr.kind === 'crops') {
+          ctx.fillStyle = '#451a03';
+          ctx.fillRect(px + 2, py + 4, 28, 24);
+          ctx.fillStyle = '#eab308';
+          for (let r = 0; r < 3; r++) {
+            ctx.fillRect(px + 5, py + 6 + r * 8, 4, 5);
+            ctx.fillRect(px + 14, py + 6 + r * 8, 4, 5);
+            ctx.fillRect(px + 23, py + 6 + r * 8, 4, 5);
+          }
+        } else if (pr.kind === 'throne') {
+          ctx.fillStyle = pr.color || '#fbbf24';
+          ctx.fillRect(px + 6, py + 2, 20, 24);
+          ctx.fillStyle = '#7f1d1d';
+          ctx.fillRect(px + 9, py + 10, 14, 12);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(px + 13, py + 4, 6, 4);
+        } else if (pr.kind === 'pillar') {
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(px + 8, py + 2, 16, 28);
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillRect(px + 6, py + 2, 20, 5);
+          ctx.fillRect(px + 6, py + 25, 20, 5);
+        } else if (pr.kind === 'banner') {
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 6, py + 4, 20, 3);
+          ctx.fillStyle = pr.color || '#dc2626';
+          ctx.fillRect(px + 8, py + 7, 16, 20);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(px + 13, py + 12, 6, 6);
+        } else if (pr.kind === 'brazier') {
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(px + 8, py + 14, 16, 12);
+          ctx.fillStyle = Math.sin(timeSec * 10 + pr.x) > 0 ? (pr.color || '#f97316') : '#fde047';
+          ctx.fillRect(px + 10, py + 5, 12, 10);
+        } else if (pr.kind === 'tent') {
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 2, py + 10, 4, 20);
+          ctx.fillRect(px + 26, py + 10, 4, 20);
+          ctx.fillStyle = pr.color || '#ca8a04';
+          ctx.fillRect(px, py + 2, 32, 12);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillRect(px + 8, py + 2, 6, 12);
+          ctx.fillRect(px + 20, py + 2, 6, 12);
+        } else if (
+          pr.kind === 'shop_market' ||
+          pr.kind === 'shop_forge' ||
+          pr.kind === 'shop_alchemy' ||
+          pr.kind === 'shop_magic' ||
+          pr.kind === 'shop_tavern'
+        ) {
+          // 3x2 Multi-Tile Specialized Shop Building with awnings, signboards & goods
+          ctx.fillStyle = 'rgba(0,0,0,0.32)';
+          ctx.fillRect(px + 2, py + 58, 92, 8);
+
+          // Main Timber & Stone Shop Walls
+          ctx.fillStyle = pr.kind === 'shop_forge' ? '#475569' : '#f1f5f9';
+          ctx.fillRect(px + 4, py + 22, 88, 40);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 4, py + 22, 5, 40);
+          ctx.fillRect(px + 87, py + 22, 5, 40);
+          ctx.fillRect(px + 4, py + 56, 88, 6);
+
+          // Pitched Shingle Roof
+          const roofCol =
+            pr.color ||
+            (pr.kind === 'shop_forge'
+              ? '#b91c1c'
+              : pr.kind === 'shop_alchemy'
+              ? '#047857'
+              : pr.kind === 'shop_magic'
+              ? '#4338ca'
+              : pr.kind === 'shop_tavern'
+              ? '#92400e'
+              : '#b45309');
+          ctx.fillStyle = roofCol;
+          ctx.fillRect(px, py + 2, 96, 22);
+          ctx.fillStyle = 'rgba(255,255,255,0.16)';
+          ctx.fillRect(px + 5, py - 3, 86, 6);
+
+          // Chimney & animated smoke for Forge / Tavern / Alchemy
+          if (pr.kind === 'shop_forge' || pr.kind === 'shop_tavern' || pr.kind === 'shop_alchemy') {
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(px + 72, py - 10, 11, 14);
+            const drift = Math.sin(timeSec * 3 + pr.x) * 3;
+            ctx.fillStyle = pr.kind === 'shop_alchemy' ? 'rgba(52, 211, 153, 0.45)' : 'rgba(203, 213, 225, 0.42)';
+            ctx.fillRect(px + 74 + drift, py - 18, 7, 6);
+            ctx.fillRect(px + 75 - drift, py - 26, 5, 5);
+          }
+
+          // Striped Market Awning over storefront
+          const stripeA =
+            pr.kind === 'shop_alchemy'
+              ? '#10b981'
+              : pr.kind === 'shop_magic'
+              ? '#6366f1'
+              : pr.kind === 'shop_forge'
+              ? '#ea580c'
+              : pr.kind === 'shop_tavern'
+              ? '#d97706'
+              : '#f59e0b';
+          const stripeB = '#fef3c7';
+          for (let s = 0; s < 6; s++) {
+            ctx.fillStyle = s % 2 === 0 ? stripeA : stripeB;
+            ctx.fillRect(px + 6 + s * 14, py + 24, 14, 10);
+          }
+          ctx.fillStyle = 'rgba(0,0,0,0.22)';
+          ctx.fillRect(px + 6, py + 34, 84, 3);
+
+          // Storefront Door & Hanging Display Window
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 14, py + 40, 14, 22);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(px + 24, py + 50, 2, 3);
+
+          // Front Open Counter Display Table
+          ctx.fillStyle = '#92400e';
+          ctx.fillRect(px + 34, py + 42, 50, 14);
+          ctx.fillStyle = '#b45309';
+          ctx.fillRect(px + 32, py + 40, 54, 4);
+
+          // Thematic Wares on Counter & Roof Signboard
+          if (pr.kind === 'shop_market') {
+            // Spices, silk bolts, gold scales
+            ctx.fillStyle = '#ef4444';
+            ctx.fillRect(px + 38, py + 35, 8, 5);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(px + 50, py + 35, 8, 5);
+            ctx.fillStyle = '#fbbf24';
+            ctx.fillRect(px + 64, py + 34, 10, 6);
+          } else if (pr.kind === 'shop_forge') {
+            // Glowing embers + steel blade rack
+            ctx.fillStyle = '#f97316';
+            ctx.fillRect(px + 38, py + 34, 12, 6);
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillRect(px + 58, py + 30, 3, 11);
+            ctx.fillRect(px + 66, py + 30, 3, 11);
+            ctx.fillRect(px + 74, py + 30, 3, 11);
+          } else if (pr.kind === 'shop_alchemy') {
+            // Glowing emerald, crimson & sapphire flasks
+            ctx.fillStyle = '#34d399';
+            ctx.fillRect(px + 38, py + 33, 6, 7);
+            ctx.fillStyle = '#f43f5e';
+            ctx.fillRect(px + 50, py + 34, 6, 6);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(px + 62, py + 32, 6, 8);
+          } else if (pr.kind === 'shop_magic') {
+            // Hovering rune orb & grimoires
+            const bob = Math.sin(timeSec * 4) * 2;
+            ctx.fillStyle = '#818cf8';
+            ctx.fillRect(px + 40, py + 33, 10, 7);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(px + 64, py + 30 + bob, 8, 8);
+          } else if (pr.kind === 'shop_tavern') {
+            // Warm glowing tavern window + ale kegs
+            ctx.fillStyle = '#fde047';
+            ctx.fillRect(px + 38, py + 32, 16, 8);
+            ctx.fillStyle = '#78350f';
+            ctx.fillRect(px + 62, py + 34, 10, 8);
+            ctx.fillRect(px + 74, py + 34, 10, 8);
+          }
+
+          // Hanging Signboard Badge on Roof
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(px + 30, py + 6, 36, 12);
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(px + 30, py + 6, 36, 12);
+          ctx.fillStyle = '#fef3c7';
+          ctx.font = 'bold 8px monospace';
+          ctx.textAlign = 'center';
+          const shopBadge =
+            pr.kind === 'shop_forge'
+              ? 'FORGE'
+              : pr.kind === 'shop_alchemy'
+              ? 'POTIONS'
+              : pr.kind === 'shop_magic'
+              ? 'ARCANA'
+              : pr.kind === 'shop_tavern'
+              ? 'TAVERN'
+              : 'MARKET';
+          ctx.fillText(shopBadge, px + 48, py + 15);
+        } else if (pr.kind === 'dummy') {
+          // Wooden Swordmaster Training Dummy
+          ctx.fillStyle = 'rgba(0,0,0,0.25)';
+          ctx.fillRect(px + 8, py + 26, 16, 4);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(px + 14, py + 12, 4, 16);
+          ctx.fillRect(px + 6, py + 14, 20, 4);
+          ctx.fillStyle = '#d97706';
+          ctx.fillRect(px + 10, py + 4, 12, 12);
+          ctx.fillStyle = '#fef3c7';
+          ctx.fillRect(px + 12, py + 6, 8, 6);
+        }
+      });
+
+      // Draw Floor Traps
+      sim.map.traps.forEach((tr) => {
+        const tx = tr.x * TILE_SIZE;
+        const ty = tr.y * TILE_SIZE;
+        const cycle = ((timeSec + tr.phase) % tr.period) / tr.period;
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(tx + 4, ty + 4, 24, 24);
+        if (cycle >= 0.72) {
+          ctx.fillStyle = tr.kind === 'flame' ? '#f97316' : tr.kind === 'cursed' ? '#a855f7' : '#e2e8f0';
+          ctx.fillRect(tx + 6, ty + 6, 8, 8);
+          ctx.fillRect(tx + 18, ty + 6, 8, 8);
+          ctx.fillRect(tx + 6, ty + 18, 8, 8);
+          ctx.fillRect(tx + 18, ty + 18, 8, 8);
+        } else if (cycle >= 0.52) {
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(tx + 3, ty + 3, 26, 26);
+        }
+      });
+
+      // Draw Treasure Chests
+      const openedChests = w.openedChests || [];
+      sim.map.chests.forEach((ch) => {
+        const cx = ch.x * TILE_SIZE;
+        const cy = ch.y * TILE_SIZE;
+        const isOpened = openedChests.includes(ch.id);
+        ctx.fillStyle = isOpened ? '#44403c' : '#92400e';
+        ctx.fillRect(cx + 4, cy + 8, 24, 18);
+        ctx.fillStyle = isOpened ? '#78716c' : TIER_COLORS[ch.tier].hex;
+        ctx.fillRect(cx + 4, cy + (isOpened ? 5 : 8), 24, 5);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(cx + 13, cy + 13, 6, 5);
+        if (!isOpened) {
+          ctx.fillStyle = '#fef08a';
+          ctx.font = 'bold 9px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('Chest', cx + 16, cy + 3);
+        }
+      });
+
       // Draw Placed Housing Furniture inside Player Homestead
       if (sim.zoneId === 'housing') {
         const slotPositions = [
-          { x: 14, y: 11 },
-          { x: 17, y: 11 },
-          { x: 23, y: 11 },
-          { x: 26, y: 11 },
-          { x: 14, y: 17 },
-          { x: 26, y: 17 },
+          { x: 22, y: 15 },
+          { x: 27, y: 15 },
+          { x: 37, y: 15 },
+          { x: 41, y: 15 },
+          { x: 22, y: 24 },
+          { x: 41, y: 24 },
         ];
         w.housingSlots.forEach((slot, i) => {
           if (!slot.furnitureId || !slotPositions[i]) return;
@@ -1187,18 +1809,68 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillText(pt.label, px, py - 22);
       });
 
-      // Draw Stations
+      // Draw Detailed Pixel-Art Workstations & Service Counters (No square dots!)
       sim.map.stations.forEach((st) => {
         const sx = st.x * TILE_SIZE;
         const sy = st.y * TILE_SIZE;
-        ctx.fillStyle =
-          st.kind === 'blacksmith' ? '#ea580c' :
-          st.kind === 'alchemist' ? '#10b981' :
-          st.kind === 'market' ? '#eab308' :
-          st.kind === 'waystone' ? '#38bdf8' : '#a78bfa';
-        ctx.fillRect(sx + 4, sy + 4, 24, 24);
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(sx + 8, sy + 8, 16, 16);
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.fillRect(sx + 2, sy + 24, 28, 6);
+
+        if (st.kind === 'blacksmith') {
+          // Forge Hearth + Anvil + Hammer
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(sx + 4, sy + 14, 24, 12);
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(sx + 2, sy + 10, 28, 6);
+          ctx.fillStyle = Math.sin(timeSec * 8 + sx) > 0 ? '#f97316' : '#fbbf24';
+          ctx.fillRect(sx + 8, sy + 6, 8, 5);
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillRect(sx + 18, sy + 4, 8, 5);
+        } else if (st.kind === 'alchemist') {
+          // Bubbling Cauldron + Glowing Flasks
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(sx + 5, sy + 11, 22, 16);
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(sx + 4, sy + 9, 24, 4);
+          ctx.fillStyle = Math.sin(timeSec * 6 + sx) > 0 ? '#10b981' : '#34d399';
+          ctx.fillRect(sx + 8, sy + 7, 16, 4);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(sx + 12, sy + 3, 4, 4);
+        } else if (st.kind === 'market') {
+          // Striped Caravan Counter Stall + Wares
+          ctx.fillStyle = '#92400e';
+          ctx.fillRect(sx + 2, sy + 14, 28, 14);
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(sx + 2, sy + 4, 10, 7);
+          ctx.fillRect(sx + 20, sy + 4, 10, 7);
+          ctx.fillStyle = '#fef3c7';
+          ctx.fillRect(sx + 12, sy + 4, 8, 7);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(sx + 8, sy + 12, 6, 4);
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(sx + 18, sy + 12, 6, 4);
+        } else if (st.kind === 'waystone') {
+          // Floating Arcane Crystal Obelisk
+          const hover = Math.sin(timeSec * 4) * 2;
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(sx + 6, sy + 20, 20, 8);
+          ctx.fillStyle = '#0ea5e9';
+          ctx.fillRect(sx + 10, sy + 4 + hover, 12, 16);
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(sx + 13, sy + 7 + hover, 6, 10);
+        } else {
+          // Carved Wooden Notice / Guild / Raid Board
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(sx + 5, sy + 14, 4, 14);
+          ctx.fillRect(sx + 23, sy + 14, 4, 14);
+          ctx.fillStyle = '#92400e';
+          ctx.fillRect(sx + 3, sy + 4, 26, 16);
+          ctx.fillStyle = '#fef3c7';
+          ctx.fillRect(sx + 6, sy + 7, 9, 10);
+          ctx.fillStyle = st.kind === 'raid_gate' ? '#ef4444' : '#a78bfa';
+          ctx.fillRect(sx + 17, sy + 7, 9, 10);
+        }
+
         ctx.fillStyle = '#f8fafc';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
@@ -1216,27 +1888,210 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillRect(n.x - 4, n.y - 4, 8, 8);
       });
 
-      // Draw Ambient Walkers
       const animFrame = (Math.floor(timeSec * 3) % 2) as 0 | 1;
-      sim.walkers.forEach((wk) => {
-        const spr = getNpcSprite(wk.id, wk.shirt, wk.hair, wk.skin, 'human', animFrame);
-        ctx.drawImage(spr, Math.round(wk.x - 16), Math.round(wk.y - 16), 32, 32);
-      });
+      const playerAuth = getPlayerPowerAndAuthority(p, w);
 
-      // Draw Named NPCs
+      // Draw Named NPCs, Shopkeepers, Gate Guards, Merchant Wagons & Gilded Noble Carriages
       Object.values(NPCS).forEach((npc) => {
         const inZone = npc.zone === sim.zoneId || (sim.zoneId === 'housing' && w.marriedNpcId === npc.id);
         if (!inZone) return;
-        const nx = (sim.zoneId === 'housing' ? 23 : npc.homeX) * TILE_SIZE + 16;
-        const ny = (sim.zoneId === 'housing' ? 12 : npc.homeY) * TILE_SIZE + 16;
-        const spr = getNpcSprite(npc.id, npc.shirtColor, npc.hairColor, npc.skinColor, npc.race, animFrame);
-        ctx.drawImage(spr, Math.round(nx - 16), Math.round(ny - 16), 32, 32);
+        const mot = sim.zoneId === 'housing' ? undefined : sim.npcMotion[npc.id];
+        const nx = mot ? mot.x : (sim.zoneId === 'housing' ? 36 : npc.homeX) * TILE_SIZE + 16;
+        const ny = mot ? mot.y : (sim.zoneId === 'housing' ? 18 : npc.homeY) * TILE_SIZE + 16;
+        const authLocked = npc.requiredAuthority > playerAuth.authorityRank;
+        const isMoving = !!mot && mot.speed > 0 && mot.pauseTimer <= 0;
+        const wheelSpin = isMoving ? timeSec * 8 : 0;
 
-        ctx.fillStyle = w.marriedNpcId === npc.id ? '#fb7185' : '#fde047';
-        ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'center';
-        const tag = w.marriedNpcId === npc.id ? `♥ ${npc.name}` : npc.name;
-        ctx.fillText(tag, nx, ny - 20);
+        if (npc.transport === 'carriage') {
+          const dir = mot ? mot.dir : 1;
+          ctx.save();
+          ctx.translate(Math.round(nx), Math.round(ny));
+          ctx.scale(dir, 1);
+
+          // Ground shadow under carriage & warhorse
+          ctx.fillStyle = 'rgba(0,0,0,0.34)';
+          ctx.fillRect(-30, 10, 74, 8);
+
+          // Warhorse in front (+16 to +40)
+          const trot = isMoving ? Math.sin(timeSec * 12) * 3 : 0;
+          ctx.fillStyle = '#451a03';
+          ctx.fillRect(16, -8, 18, 12); // barrel torso
+          ctx.fillRect(28, -16, 8, 10); // arched neck
+          ctx.fillRect(30, -19, 10, 6); // head/muzzle
+          ctx.fillStyle = '#78350f'; // tail
+          ctx.fillRect(12, -7, 4, 8);
+          ctx.fillStyle = '#fbbf24'; // gilded barding / bridle
+          ctx.fillRect(28, -15, 3, 8);
+          ctx.fillRect(18, -8, 14, 3);
+          // Horse hooves
+          ctx.fillStyle = '#292524';
+          ctx.fillRect(18, 4 + trot * 0.4, 3, 8);
+          ctx.fillRect(23, 4 - trot * 0.4, 3, 8);
+          ctx.fillRect(29, 4 - trot * 0.4, 3, 8);
+          ctx.fillRect(33, 4 + trot * 0.4, 3, 8);
+
+          // Hitch shafts
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(8, -2, 14, 3);
+
+          // Gilded Coach Cabin (-28 to +10)
+          ctx.fillStyle = npc.shirtColor || '#7e22ce';
+          ctx.fillRect(-26, -20, 36, 22);
+          ctx.fillStyle = npc.accentColor || '#fbbf24';
+          ctx.fillRect(-28, -23, 40, 4); // gilded roof trim
+          ctx.fillRect(-26, 0, 36, 3);   // gold chassis trim
+          ctx.fillRect(-22, -26, 28, 3); // roof crown rail
+          // Arched Velvet Coach Window with passenger silhouette
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(-17, -16, 18, 11);
+          ctx.fillStyle = npc.skinColor || '#f1c27d';
+          ctx.fillRect(-11, -13, 6, 5);
+          ctx.fillStyle = npc.accentColor || '#fbbf24';
+          ctx.fillRect(-10, -15, 4, 2); // miniature coronet inside carriage
+          // Lantern glow at coachman post
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(9, -15, 4, 4);
+
+          // Two Spoked Gilded Wheels
+          [-18, 2].forEach((wx) => {
+            ctx.fillStyle = '#451a03';
+            ctx.beginPath();
+            ctx.arc(wx, 7, 7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(wx, 7, 6.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = '#d97706';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(wx + Math.cos(wheelSpin) * 5, 7 + Math.sin(wheelSpin) * 5);
+            ctx.lineTo(wx - Math.cos(wheelSpin) * 5, 7 - Math.sin(wheelSpin) * 5);
+            ctx.moveTo(wx - Math.sin(wheelSpin) * 5, 7 + Math.cos(wheelSpin) * 5);
+            ctx.lineTo(wx + Math.sin(wheelSpin) * 5, 7 - Math.cos(wheelSpin) * 5);
+            ctx.stroke();
+          });
+
+          ctx.restore();
+
+          ctx.textAlign = 'center';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.fillStyle = '#e879f9';
+          ctx.fillText(`♛ ${npc.name}'s Carriage${authLocked ? ' 🔒' : ''}`, nx, ny - 33);
+          ctx.font = 'bold 9px monospace';
+          ctx.fillStyle = authLocked ? '#fb923c' : '#fde68a';
+          ctx.fillText(`Lv ${npc.level} · ${(npc.wealthGold || 0).toLocaleString()}G${authLocked ? ` · Auth ${npc.requiredAuthority}` : ''}`, nx, ny - 23);
+        } else if (npc.transport === 'wagon') {
+          const dir = mot ? mot.dir : 1;
+          ctx.save();
+          ctx.translate(Math.round(nx), Math.round(ny));
+          ctx.scale(dir, 1);
+
+          // Ground shadow
+          ctx.fillStyle = 'rgba(0,0,0,0.32)';
+          ctx.fillRect(-26, 10, 62, 7);
+
+          // Pack mule / pony in front
+          const trot = isMoving ? Math.sin(timeSec * 10) * 2.5 : 0;
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(14, -7, 15, 10);
+          ctx.fillRect(25, -13, 6, 8);
+          ctx.fillRect(27, -15, 7, 5);
+          ctx.fillStyle = '#292524';
+          ctx.fillRect(15, 3 + trot * 0.4, 3, 7);
+          ctx.fillRect(20, 3 - trot * 0.4, 3, 7);
+          ctx.fillRect(26, 3 + trot * 0.4, 3, 7);
+
+          // Hitch bar
+          ctx.fillStyle = '#92400e';
+          ctx.fillRect(6, -1, 12, 3);
+
+          // Covered Supply Wagon Bed & Canvas Canopy
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(-24, -6, 32, 9);
+          ctx.fillStyle = '#fef3c7';
+          ctx.fillRect(-22, -20, 26, 15);
+          ctx.fillStyle = '#d97706';
+          ctx.fillRect(-22, -20, 26, 2); // rope strapping
+          ctx.fillRect(-13, -20, 2, 15);
+          // Crates/sacks visible at back
+          ctx.fillStyle = '#b45309';
+          ctx.fillRect(-24, -12, 6, 6);
+
+          // Spinning Wooden Wheels
+          [-16, 2].forEach((wx) => {
+            ctx.strokeStyle = '#92400e';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(wx, 6, 6, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(wx + Math.cos(wheelSpin) * 5, 6 + Math.sin(wheelSpin) * 5);
+            ctx.lineTo(wx - Math.cos(wheelSpin) * 5, 6 - Math.sin(wheelSpin) * 5);
+            ctx.stroke();
+          });
+
+          ctx.restore();
+
+          ctx.textAlign = 'center';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.fillStyle = '#fde047';
+          ctx.fillText(`🛒 ${npc.name}'s Wagon`, nx, ny - 30);
+          ctx.font = 'bold 9px monospace';
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText(`${npc.occupation || 'Supply Caravan'} · Lv ${npc.level}`, nx, ny - 20);
+        } else {
+          const isMonarch = npc.socialRank === 'king' || npc.socialRank === 'queen';
+          const isMaster = npc.socialRank === 'swordmaster' || npc.socialRank === 'archmage';
+          const drawSz = isMonarch || isMaster ? 42 : 36;
+          const spr = getNpcSprite(npc.id, npc.shirtColor, npc.hairColor, npc.skinColor, npc.race, npc.socialRank, animFrame, npc.accentColor);
+          ctx.drawImage(spr, Math.round(nx - drawSz / 2), Math.round(ny - drawSz / 2 - 4), drawSz, drawSz);
+
+          ctx.textAlign = 'center';
+          ctx.font = isMonarch || isMaster ? 'bold 11px sans-serif' : 'bold 10px sans-serif';
+          ctx.fillStyle =
+            w.marriedNpcId === npc.id
+              ? '#fb7185'
+              : isMonarch
+              ? '#fbbf24'
+              : npc.socialRank === 'swordmaster'
+              ? '#f87171'
+              : npc.socialRank === 'archmage'
+              ? '#38bdf8'
+              : npc.socialRank === 'guard'
+              ? '#93c5fd'
+              : npc.socialRank === 'noble'
+              ? '#c084fc'
+              : npc.socialRank === 'commoner'
+              ? '#cbd5e1'
+              : '#fde047';
+          const crownMark =
+            npc.socialRank === 'king'
+              ? '♔ '
+              : npc.socialRank === 'queen'
+              ? '♕ '
+              : npc.socialRank === 'swordmaster'
+              ? '⚔ '
+              : npc.socialRank === 'archmage'
+              ? '✦ '
+              : npc.socialRank === 'guard'
+              ? '🛡 '
+              : '';
+          const lockMark = authLocked ? ' 🔒' : '';
+          const tag = w.marriedNpcId === npc.id ? `♥ ${npc.name}` : `${crownMark}${npc.name}${lockMark}`;
+          ctx.fillText(tag, nx, ny - 28);
+
+          ctx.font = 'bold 9px monospace';
+          ctx.fillStyle = authLocked ? '#fb923c' : '#94a3b8';
+          const occLabel = npc.occupation ? npc.occupation.split(' ')[0] : '';
+          ctx.fillText(
+            `Lv ${npc.level}${authLocked ? ` · Auth ${npc.requiredAuthority}` : occLabel ? ` · ${occLabel}` : ''}`,
+            nx,
+            ny - 18
+          );
+        }
       });
 
       // Draw Enemies & Telegraphs
@@ -1246,12 +2101,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const tmpl = ENEMY_TEMPLATES[e.templateId];
 
         if (tmpl.isBoss) {
-          activeBoss = { name: tmpl.name, tier: tmpl.tier, hp: Math.max(0, e.hp), maxHp: e.maxHp };
+          activeBoss = { name: `${tmpl.name}${e.bossEnraged ? ' (Enraged)' : ''}`, tier: tmpl.tier, hp: Math.max(0, e.hp), maxHp: e.maxHp };
+        }
+
+        // Boss Enrage Aura
+        if (e.bossEnraged) {
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.75)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(e.x, e.y, tmpl.radius + 10 + Math.sin(timeSec * 8) * 3, 0, Math.PI * 2);
+          ctx.stroke();
         }
 
         // Boss AoE Telegraph Ring
         if (e.aoeWindup > 0) {
-          ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
           ctx.beginPath();
           ctx.arc(e.aoeX, e.aoeY, e.aoeRadius, 0, Math.PI * 2);
           ctx.fill();
@@ -1260,16 +2124,29 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Melee windup ring
+        // Charger Telegraph Lane
+        if (e.chargeWindup > 0) {
+          ctx.save();
+          ctx.translate(e.x, e.y);
+          ctx.rotate(e.chargeAngle);
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.25)';
+          ctx.fillRect(0, -16, 175, 32);
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(0, -16, 175, 32);
+          ctx.restore();
+        }
+
+        // Melee/Ranged windup ring
         if (e.windupTimer > 0) {
-          ctx.strokeStyle = '#fbbf24';
+          ctx.strokeStyle = tmpl.behavior === 'ranged' ? (tmpl.projectileColor || '#f97316') : '#fbbf24';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(e.x, e.y, tmpl.radius + 8, 0, Math.PI * 2);
           ctx.stroke();
         }
 
-        const size = tmpl.isBoss ? 48 : 32;
+        const size = tmpl.isBoss ? 54 : 36;
         const spr = getEnemySprite(e.templateId, tmpl.color, tmpl.accent, !!tmpl.isBoss, animFrame);
         ctx.drawImage(spr, Math.round(e.x - size / 2), Math.round(e.y - size / 2), size, size);
 
@@ -1279,7 +2156,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
 
         // HP Bar
-        const bw = tmpl.isBoss ? 44 : 28;
+        const bw = tmpl.isBoss ? 52 : 30;
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(e.x - bw / 2, e.y - size / 2 - 8, bw, 4);
         ctx.fillStyle = TIER_COLORS[tmpl.tier].hex;
@@ -1289,14 +2166,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // Draw Player Hero
       const pFrame = (Math.floor(sim.walkPhase) % 2) as 0 | 1;
       const heroSpr = getHeroSprite(p.race, p.classId, p.classTier, pFrame, sim.facing);
-      if (sim.buffTimer > 0) {
+      if (sim.invulnTimer > 0) {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (sim.buffTimer > 0) {
         ctx.strokeStyle = '#fbbf24';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 19, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.drawImage(heroSpr, Math.round(p.x - 16), Math.round(p.y - 16), 32, 32);
+      ctx.save();
+      if (sim.dodgeTimer > 0) ctx.globalAlpha = 0.65;
+      ctx.drawImage(heroSpr, Math.round(p.x - 18), Math.round(p.y - 22), 36, 36);
+      ctx.restore();
 
       // Slashes
       sim.slashes.forEach((sl) => {
@@ -1348,10 +2234,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       // First-Minute Visual Objective Compass Arrow around hero
       let guideTarget: { x: number; y: number } | null = null;
-      let objectiveHint = 'Explore kingdoms, craft gear, or enter Dungeons & Daily Raid (M)';
+      let objectiveHint = 'Explore 64x44 Kingdoms, Loot Chests, Dodge w/ Shift, or Raid (M)';
 
       if (w.enemiesSlain < 4) {
-        objectiveHint = `Hunt nearby monsters (${w.enemiesSlain}/4) — Attack with Space / Tap`;
+        objectiveHint = `Head outside the City Gate to fight border monsters (${w.enemiesSlain}/4)`;
         let bestD = Infinity;
         sim.enemies.forEach((e) => {
           if (!e.alive) return;
@@ -1400,7 +2286,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       ctx.restore();
 
-      // Day/Night subtle atmospheric tint (never obscures gameplay!)
+      // Day/Night subtle atmospheric tint
       const hour = w.worldTimeSeconds / 60;
       if (hour >= 20 || hour < 5) {
         ctx.fillStyle = 'rgba(10, 15, 38, 0.22)';
@@ -1426,6 +2312,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           gold: p.gold,
           zone: p.zone,
           cooldowns: [...sim.cooldowns] as [number, number, number, number],
+          dodgeCooldown: sim.dodgeCooldown,
           buffTimer: sim.buffTimer,
           interactPrompt: near ? { label: near.label, kind: near.kind } : null,
           bossBar: activeBoss,

@@ -1,8 +1,8 @@
 import React from 'react';
-import { Check, Lock, Sparkles } from 'lucide-react';
+import { Check, Lock, Shield, Sparkles } from 'lucide-react';
 import { CLASSES, ITEMS, QUESTS, TIER_COLORS, TIER_ORDER } from '../../data/worldData';
 import { PlayerState, WorldState } from '../../types/game';
-import { canAscendClass, getItemCount } from '../../utils/rpgLogic';
+import { canAscendClass, getItemCount, getPlayerPowerAndAuthority } from '../../utils/rpgLogic';
 import { ModalShell } from './ModalShell';
 
 interface ClassSkillModalProps {
@@ -23,6 +23,7 @@ export const ClassSkillModal: React.FC<ClassSkillModalProps> = ({
   const cls = CLASSES[player.classId];
   const currentTierIdx = TIER_ORDER.indexOf(player.classTier);
   const ascension = canAscendClass(player, world);
+  const auth = getPlayerPowerAndAuthority(player, world);
 
   return (
     <ModalShell
@@ -31,6 +32,26 @@ export const ClassSkillModal: React.FC<ClassSkillModalProps> = ({
       onClose={onClose}
     >
       <div className="space-y-6">
+        {/* Authority & Power Banner */}
+        <div className="rounded border border-sky-500/35 bg-[#0d111a] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Shield className="w-5 h-5 text-sky-400 shrink-0" />
+            <div>
+              <div className="text-xs font-bold text-slate-100">
+                Authority Rank {auth.authorityRank}/5 · {auth.authorityTitle}
+                {auth.hasRoyalSeal && <span className="ml-2 text-amber-300">(+1 Royal Seal Bonus)</span>}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Higher Authority unlocks royal audiences, Grandmaster sparring insights, and legendary trade wares.
+              </div>
+            </div>
+          </div>
+          <div className="text-left sm:text-right font-mono-num shrink-0">
+            <div className="text-sm font-bold text-amber-300">{auth.combatPower.toLocaleString()} PWR</div>
+            <div className="text-[10px] text-sky-300">{auth.nextRankHint}</div>
+          </div>
+        </div>
+
         {/* Section 1: 5-Tier Class Ascension Ladder */}
         <div>
           <div className="flex items-center justify-between mb-3">

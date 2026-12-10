@@ -145,26 +145,55 @@ export interface RecipeDef {
   goldCost: number;
 }
 
+export type SocialRank = 'king' | 'queen' | 'noble' | 'guard' | 'merchant' | 'commoner' | 'swordmaster' | 'archmage';
+
+export interface NpcDialogueTopic {
+  id: string;
+  label: string;
+  response: string;
+  minAuthority?: number;
+  trustBonus?: number;
+}
+
+export interface NpcTradeOffer {
+  itemId: string;
+  priceMult?: number;
+  minAuthority?: number;
+}
+
 export interface NpcDef {
   id: string;
   name: string;
   title: string;
   race: RaceId;
+  socialRank: SocialRank;
+  level: number;
+  powerRating: number;
+  requiredAuthority: number; // 1 = Open, 2 = Recognized, 3 = Renowned, 4 = Eminent, 5 = Sovereign
   zone: ZoneId;
   homeX: number;
   homeY: number;
-  role: 'merchant' | 'quest' | 'romance' | 'blacksmith' | 'alchemist' | 'guildmaster';
+  role: 'merchant' | 'quest' | 'romance' | 'blacksmith' | 'alchemist' | 'guildmaster' | 'royal' | 'master' | 'innkeeper';
+  occupation?: string;
+  wealthGold?: number;
+  backstory?: string;
+  transport?: 'foot' | 'carriage' | 'wagon';
+  patrolBeat?: { dx: number; dy: number; speed: number };
   marriageable: boolean;
   favoriteGifts: string[];
   likedGifts: string[];
   dialogueGreeting: string;
   dialogueHighTrust: string;
   dialogueMarried: string;
+  dialogueLowAuthority?: string;
+  dialogueTopics?: NpcDialogueTopic[];
+  tradeItems?: NpcTradeOffer[];
   spouseBuffText: string;
   questId?: string;
   shirtColor: string;
   hairColor: string;
   skinColor: string;
+  accentColor?: string;
 }
 
 export interface QuestDef {
@@ -281,6 +310,8 @@ export interface WorldState {
   dailyRaidClears: number;
   enemiesSlain: number;
   dungeonsCleared: number;
+  openedChests?: string[];
+  discussedTopics?: string[];
 }
 
 export interface GameSaveData {

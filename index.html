@@ -18,7 +18,19 @@
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   </head>
   <body class="bg-[#0d111a] text-[#e8e3d5] overflow-hidden select-none touch-none">
-    <div id="root"></div>
+    <div id="root">
+      <div id="file-launch-help" style="display:none;max-width:460px;margin:12vh auto;padding:24px;border:1px solid #334155;border-radius:10px;background:#131926;font-family:sans-serif;line-height:1.5;text-align:center;">
+        <h2 style="color:#fbbf24;margin:0 0 10px 0;">Chronicles of Aethervale</h2>
+        <p style="font-size:14px;color:#cbd5e1;margin:0 0 12px 0;">
+          To play on your PC, double-click <strong>START-GAME.bat</strong> (Windows) or <strong>START-GAME.command</strong> (Mac/Linux) inside this folder.
+        </p>
+      </div>
+      <script>
+        if (window.location.protocol === 'file:' && document.getElementById('file-launch-help')) {
+          document.getElementById('file-launch-help').style.display = 'block';
+        }
+      </script>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

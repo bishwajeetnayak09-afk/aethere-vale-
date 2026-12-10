@@ -53,8 +53,8 @@ export function getDerivedStats(player: PlayerState, world: WorldState): Derived
   let expMult = 1 + race.statMods.expPct;
   let tradeMult = 1 + race.statMods.tradePct;
   let craftBonus = race.statMods.craftBonus;
-  let hpRegenPerSec = 1.5;
-  let mpRegenPerSec = 3.0;
+  let hpRegenPerSec = 0; // Only applies inside Homestead Hearth sanctuary
+  let mpRegenPerSec = 0;
 
   // Equipment
   (['weapon', 'armor', 'ring'] as const).forEach((slot) => {
@@ -168,8 +168,74 @@ export function getDerivedStats(player: PlayerState, world: WorldState): Derived
     expMult,
     tradeMult,
     craftBonus,
-    hpRegenPerSec,
-    mpRegenPerSec,
+    hpRegenPerSec: player.zone === 'housing' ? hpRegenPerSec : 0,
+    mpRegenPerSec: player.zone === 'housing' ? mpRegenPerSec : 0,
+  };
+}
+
+export interface PowerAuthorityInfo {
+  combatPower: number;
+  authorityRank: number; // 1..5
+  authorityTitle: string;
+  hasRoyalSeal: boolean;
+  nextRankHint: string;
+}
+
+export function getPlayerPowerAndAuthority(player: PlayerState, world: WorldState): PowerAuthorityInfo {
+  const st = getDerivedStats(player, world);
+  const tierIdx = Math.max(0, TIER_ORDER.indexOf(player.classTier));
+  const keepLvl = world.guildBuildings.find((b) => b.id === 'keep')?.level || 1;
+  const skillSum = Object.values(player.skillRanks).reduce((acc, v) => acc + v, 0);
+  const questsClaimed = Object.values(world.activeQuests).filter((q) => q.claimed).length;
+
+  const combatPower = Math.round(
+    st.atk * 14 +
+      st.def * 12 +
+      st.maxHp * 0.75 +
+      st.maxMp * 0.6 +
+      st.crit * 8 +
+      player.level * 45 +
+      tierIdx * 420 +
+      skillSum * 35 +
+      questsClaimed * 50 +
+      (keepLvl - 1) * 140
+  );
+
+  const hasRoyalSeal = getItemCount(player.inventory, 'royal_seal') > 0;
+
+  let baseRank = 1;
+  if (player.level >= 21 || tierIdx >= 4 || combatPower >= 5400) {
+    baseRank = 5;
+  } else if (player.level >= 15 || tierIdx >= 3 || combatPower >= 3600) {
+    baseRank = 4;
+  } else if (player.level >= 10 || tierIdx >= 2 || combatPower >= 2400) {
+    baseRank = 3;
+  } else if (player.level >= 5 || tierIdx >= 1 || combatPower >= 1450 || keepLvl >= 2) {
+    baseRank = 2;
+  }
+
+  const authorityRank = Math.min(5, baseRank + (hasRoyalSeal ? 1 : 0));
+  const titles: Record<number, string> = {
+    1: 'Unproven Novice',
+    2: 'Recognized Armiger',
+    3: 'Renowned Champion',
+    4: 'Eminent Commander',
+    5: 'Sovereign Legend',
+  };
+  const nextHints: Record<number, string> = {
+    1: 'Rank 2 needs Lv 5, Higher Tier, or 1,450 Power',
+    2: 'Rank 3 needs Lv 10, Epic Tier, or 2,400 Power',
+    3: 'Rank 4 needs Lv 15, Unique Tier, or 3,600 Power',
+    4: 'Rank 5 needs Lv 21, Legendary Tier, or 5,400 Power',
+    5: 'Peak Sovereign Authority Unlocked',
+  };
+
+  return {
+    combatPower,
+    authorityRank,
+    authorityTitle: titles[authorityRank] || 'Unproven Novice',
+    hasRoyalSeal,
+    nextRankHint: nextHints[authorityRank] || '',
   };
 }
 
@@ -297,8 +363,8 @@ export function createNewGameState(name: string, race: RaceId, classId: CombatCl
       merchant: { level: 1, exp: 0, totalProfit: 0 },
     },
     zone: startZone,
-    x: 20 * 32,
-    y: 16 * 32,
+    x: 32 * 32,
+    y: 24 * 32,
     discoveredWaystones: ['solgard', 'verdant', 'ironpeak', 'aurelia', 'ashen', 'housing', 'guild_castle'],
   };
 
@@ -320,6 +386,8 @@ export function createNewGameState(name: string, race: RaceId, classId: CombatCl
     dailyRaidClears: 0,
     enemiesSlain: 0,
     dungeonsCleared: 0,
+    openedChests: [],
+    discussedTopics: [],
   };
 
   const derived = getDerivedStats(player, world);

@@ -14,8 +14,8 @@ import {
 } from 'lucide-react';
 import { CLASSES, ITEMS, TIER_COLORS, ZONES } from '../data/worldData';
 import { HudSnapshot } from '../engine/GameCanvas';
-import { PlayerState } from '../types/game';
-import { getItemCount } from '../utils/rpgLogic';
+import { PlayerState, WorldState } from '../types/game';
+import { getItemCount, getPlayerPowerAndAuthority } from '../utils/rpgLogic';
 
 export type ActiveModalType =
   | null
@@ -30,12 +30,14 @@ export type ActiveModalType =
 interface GameHUDProps {
   hud: HudSnapshot;
   player: PlayerState;
+  world: WorldState;
   marriedNpcName: string | null;
   muted: boolean;
   onToggleMute: () => void;
   onOpenModal: (m: ActiveModalType) => void;
   onTriggerSkill: (slot: 1 | 2 | 3 | 4) => void;
   onTriggerAttack: () => void;
+  onTriggerDodge: () => void;
   onTriggerInteract: () => void;
   onUseQuickPotion: (kind: 'hp' | 'mp') => void;
   onRespawn: () => void;
@@ -44,12 +46,14 @@ interface GameHUDProps {
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
   player,
+  world,
   marriedNpcName,
   muted,
   onToggleMute,
   onOpenModal,
   onTriggerSkill,
   onTriggerAttack,
+  onTriggerDodge,
   onTriggerInteract,
   onUseQuickPotion,
   onRespawn,
@@ -58,6 +62,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const zone = ZONES[hud.zone];
   const tierInfo = cls.tiers.find((t) => t.tier === player.classTier) || cls.tiers[0];
   const tierStyle = TIER_COLORS[player.classTier];
+  const auth = getPlayerPowerAndAuthority(player, world);
 
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const mpPct = Math.max(0, Math.min(100, (hud.mp / Math.max(1, hud.maxMp)) * 100));
@@ -87,6 +92,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
               <div className={`text-[10px] sm:text-[11px] font-medium ${tierStyle.text} truncate`}>
                 {player.classTier} · {tierInfo.title}
+              </div>
+              <div className="text-[10px] font-mono-num text-sky-300 truncate">
+                PWR {auth.combatPower.toLocaleString()} · Auth {auth.authorityRank}/5
               </div>
             </div>
             <div className="text-right font-mono-num shrink-0">
@@ -158,6 +166,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="text-xs font-bold text-slate-100">{zone.name}</div>
             <div className="text-[11px] text-slate-400 font-mono-num">
               Day {hud.dayNumber} · {timeStr} · {zone.recommendedTier}
+            </div>
+            <div
+              className={`text-[10px] font-semibold mt-0.5 ${
+                hud.zone === 'housing'
+                  ? 'text-emerald-400'
+                  : zone.type === 'dungeon' || zone.type === 'raid'
+                  ? 'text-rose-400'
+                  : 'text-amber-300/90'
+              }`}
+            >
+              {hud.zone === 'housing'
+                ? 'Hearth Sanctuary (Restoring HP/MP)'
+                : zone.type === 'dungeon' || zone.type === 'raid'
+                ? 'No Auto-Regen · Use Potions/Skills'
+                : 'No Auto-Regen · Rest at Tavern/Home'}
             </div>
           </div>
 
@@ -248,6 +271,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           >
             <div className="text-[10px] font-mono-num text-slate-400">SPACE</div>
             <div className="text-xs font-bold text-slate-100">Attack</div>
+          </button>
+
+          <button
+            onClick={onTriggerDodge}
+            className={`relative h-11 px-2.5 sm:px-3 rounded border text-left cursor-pointer shrink-0 ${
+              hud.dodgeCooldown > 0
+                ? 'border-slate-700 bg-slate-900/90'
+                : 'border-sky-500/50 bg-sky-950/50 hover:border-sky-400'
+            }`}
+          >
+            <div className="text-[10px] font-mono-num text-sky-300">SHIFT</div>
+            <div className="text-xs font-bold text-slate-100">Dodge</div>
+            {hud.dodgeCooldown > 0 && (
+              <div className="absolute inset-0 bg-black/70 rounded flex items-center justify-center font-mono-num text-xs font-bold text-sky-300">
+                {hud.dodgeCooldown.toFixed(1)}s
+              </div>
+            )}
           </button>
 
           {cls.activeSkills.map((sk, idx) => {
