@@ -1,3 +1,4 @@
+import { cgDataGetItem, cgDataRemoveItem, cgDataSetItem } from '../sdk/crazygames';
 import { GameSaveData } from '../types/game';
 
 const SAVE_KEY = 'aethervale_offline_save_v1';
@@ -26,8 +27,22 @@ function openDB(): Promise<IDBDatabase | null> {
   });
 }
 
+function parseSaveString(raw: string | null): GameSaveData | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as GameSaveData;
+    if (parsed && parsed.player && parsed.world) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function saveGameSync(data: GameSaveData): void {
   const payload = JSON.stringify({ ...data, savedAt: Date.now() });
+  cgDataSetItem(SAVE_KEY, payload);
   try {
     localStorage.setItem(SAVE_KEY, payload);
   } catch {
@@ -45,22 +60,22 @@ export function saveGameSync(data: GameSaveData): void {
 }
 
 export function loadGameSync(): GameSaveData | null {
+  const cloud = parseSaveString(cgDataGetItem(SAVE_KEY));
+  let local: GameSaveData | null = null;
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as GameSaveData;
-    if (parsed && parsed.player && parsed.world) {
-      return parsed;
-    }
+    local = parseSaveString(localStorage.getItem(SAVE_KEY));
   } catch {
-    return null;
+    local = null;
   }
-  return null;
+  if (cloud && local) {
+    return (cloud.savedAt || 0) >= (local.savedAt || 0) ? cloud : local;
+  }
+  return cloud || local;
 }
 
 export async function loadGameAsync(): Promise<GameSaveData | null> {
-  const local = loadGameSync();
-  if (local) return local;
+  const syncSave = loadGameSync();
+  if (syncSave) return syncSave;
   const db = await openDB();
   if (!db) return null;
   return new Promise((resolve) => {
@@ -69,14 +84,8 @@ export async function loadGameAsync(): Promise<GameSaveData | null> {
       const req = tx.objectStore(STORE_NAME).get(SAVE_KEY);
       req.onsuccess = () => {
         if (typeof req.result === 'string') {
-          try {
-            const parsed = JSON.parse(req.result) as GameSaveData;
-            resolve(parsed);
-            return;
-          } catch {
-            resolve(null);
-            return;
-          }
+          resolve(parseSaveString(req.result));
+          return;
         }
         resolve(null);
       };
@@ -88,6 +97,7 @@ export async function loadGameAsync(): Promise<GameSaveData | null> {
 }
 
 export function clearGameSave(): void {
+  cgDataRemoveItem(SAVE_KEY);
   try {
     localStorage.removeItem(SAVE_KEY);
   } catch {

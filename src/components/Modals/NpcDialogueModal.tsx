@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  BedDouble,
   Coins,
   Crown,
   Gift,
@@ -11,18 +10,24 @@ import {
   ScrollText,
   Shield,
   ShoppingBag,
+  Sparkles,
   Sun,
   Utensils,
+  Wrench,
 } from 'lucide-react';
 import { FIEF_PROVINCES, ITEMS, NPCS, QUESTS, TIER_COLORS } from '../../data/worldData';
 import { getNpcSprite } from '../../engine/pixelSprites';
 import { PlayerState, WorldState } from '../../types/game';
 import {
+  DAILY_GIFT_CAP,
   getDerivedStats,
+  getGiftsGivenToday,
   getItemCount,
   getItemMarketPrice,
+  getDayPhaseInfo,
   getNpcScheduleStatus,
   getPlayerPowerAndAuthority,
+  isOppositeSexRomanceEligible,
 } from '../../utils/rpgLogic';
 import { ModalShell } from './ModalShell';
 
@@ -31,11 +36,13 @@ interface NpcDialogueModalProps {
   player: PlayerState;
   world: WorldState;
   onClose: () => void;
-  onGiveGift: (npcId: string, itemId: string) => void;
+  onGiveGift: (npcId: string, itemId: string) => string;
   onProposeMarriage: (npcId: string) => void;
   onClaimQuest: (questId: string) => void;
   onOpenMarket: () => void;
-  onTalkTopic: (npcId: string, topicKey: string, trustBonus: number) => void;
+  onOpenRepairs: () => void;
+  onOpenStables: () => void;
+  onTalkTopic: (npcId: string, topicKey: string, trustBonus: number, loveBonus?: number) => void;
   onBuyFromNpc: (npcId: string, itemId: string, price: number) => void;
   onSellToNpc: (itemId: string) => void;
   onInnRest: () => void;
@@ -52,6 +59,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
   onProposeMarriage,
   onClaimQuest,
   onOpenMarket,
+  onOpenRepairs,
+  onOpenStables,
   onTalkTopic,
   onBuyFromNpc,
   onSellToNpc,
@@ -65,6 +74,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
   const [activeTab, setActiveTab] = useState<'talk' | 'trade'>('talk');
 
   const trust = world.npcTrust[npcId] || 0;
+  const love = world.npcLove?.[npcId] || 0;
+  const giftsGivenToday = getGiftsGivenToday(world, npcId);
   const isMarried = world.marriedNpcId === npcId;
   const hasRing = getItemCount(player.inventory, 'gift_ring_eternity') > 0;
   const npcQuest = npc?.questId ? QUESTS[npc.questId] : null;
@@ -77,6 +88,12 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
     ? getNpcScheduleStatus(npc, world.worldTimeSeconds)
     : { isAwake: true, label: 'Awake', sleepHoursText: '', activityText: '' };
 
+  const isChild =
+    npc?.familyRole === 'child' ||
+    npc?.familyRole === 'prince' ||
+    npc?.familyRole === 'princess' ||
+    npc?.familyRole === 'noble_heir';
+
   useEffect(() => {
     const c = portraitRef.current;
     if (!c || !npc) return;
@@ -84,14 +101,31 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
     if (!ctx) return;
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, c.width, c.height);
-    const spr = getNpcSprite(npc.id, npc.shirtColor, npc.hairColor, npc.skinColor, npc.race, npc.socialRank, 0, npc.accentColor);
+    const spr = getNpcSprite(
+      npc.id,
+      npc.shirtColor,
+      npc.hairColor,
+      npc.skinColor,
+      npc.race,
+      npc.socialRank,
+      0,
+      npc.accentColor,
+      npc.gender || 'male',
+      isChild
+    );
     ctx.drawImage(spr, 4, 4, 72, 72);
-  }, [npc]);
+  }, [npc, isChild]);
 
   if (!npc) return null;
 
   const rankLabel = npc.socialRank.charAt(0).toUpperCase() + npc.socialRank.slice(1);
   const raceLabel = npc.race.charAt(0).toUpperCase() + npc.race.slice(1);
+  const genderBadge = npc.gender === 'female' ? '♀ Female' : '♂ Male';
+  const romanceEligible = isOppositeSexRomanceEligible(player, npc);
+  const queenStoryReady =
+    npc.id !== 'queen_isolde' ||
+    world.queenStoryUnlocked ||
+    Boolean(world.activeQuests['royal_queen_widow_trial']?.claimed);
 
   const baseDialogue = !hasAuthority
     ? npc.dialogueLowAuthority || `Stand aside, adventurer. Only Authority Rank ${npc.requiredAuthority} or higher may address ${npc.name}.`
@@ -103,7 +137,7 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
 
   const giftableItems = player.inventory.filter((e) => {
     const item = ITEMS[e.itemId];
-    return item && item.id !== 'gift_ring_eternity' && (item.category === 'gift' || npc.favoriteGifts.includes(item.id) || npc.likedGifts.includes(item.id));
+    return item && e.qty > 0 && item.id !== 'gift_ring_eternity' && item.id !== 'royal_seal';
   });
 
   const sellableItems = player.inventory.filter((e) => {
@@ -114,43 +148,58 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
   const discussed = world.discussedTopics || [];
   const trustDiscount = Math.max(0.85, 1 - Math.min(100, trust) * 0.0012);
 
-  const hour = Math.floor(world.worldTimeSeconds / 60) % 24;
+  const dayPhase = getDayPhaseInfo(world.worldTimeSeconds);
   const timeGreeting =
-    hour >= 5 && hour < 12
-      ? 'Morning deliveries and dawn patrols are already underway'
-      : hour >= 12 && hour < 19
+    dayPhase.phase === 'Morning'
+      ? 'Morning deliveries and sunrise patrols are already underway'
+      : dayPhase.phase === 'Noon'
+      ? 'The midday sun stands high above bustling market stalls'
+      : dayPhase.phase === 'Afternoon'
       ? 'Afternoon trade is brisk across the avenues'
+      : dayPhase.phase === 'Evening'
+      ? 'Warm sunset fades as lanterns flicker alight along the walls'
       : 'Lanterns are lit for the night watch—stay sharp after dark';
 
   const handleChat = () => {
     const lines = [
       `${timeGreeting} here in ${npc.zone.toUpperCase()}.`,
       npc.transport === 'carriage'
-        ? `A noble does not walk dusty stone roads—our gilded coach keeps our house robes spotless and our purse guarded.`
+        ? 'A noble does not walk dusty stone roads—our gilded coach keeps our house robes spotless and our purse guarded.'
         : npc.transport === 'wagon'
-        ? `My cargo axles creak under fresh stock, so check my Trade tab before I roll on!`
+        ? 'My cargo axles creak under fresh stock, so check my Trade tab before I roll on!'
         : `Keep raising your Power (${auth.combatPower.toLocaleString()})—every trial brings you closer to Legendary.`,
       isMarried
-        ? `Knowing you come home safe makes every day in Aethervale worth living.`
+        ? 'Knowing you come home safe makes every day in Aethervale worth living.'
         : npc.favoriteGifts.length > 0
-        ? `Bring me ${npc.favoriteGifts.map((id) => ITEMS[id]?.name).join(' or ')} sometime!`
-        : `Earn greater Authority across the realms and true legends will heed your call.`,
+        ? `Rumors say I deeply appreciate ${npc.favoriteGifts.map((id) => ITEMS[id]?.name).join(' or ')}.`
+        : 'Earn greater Authority across the realms and true legends will heed your call.',
     ];
     setReplyText(lines[Math.floor(Math.random() * lines.length)]);
   };
 
-  const transportLabel =
-    npc.transport === 'carriage' ? ' · Gilded Noble Carriage' : npc.transport === 'wagon' ? ' · Supply Wagon' : '';
+  const spousePartner = npc.spouseId ? NPCS[npc.spouseId] : null;
+  const familyNote =
+    npc.familyRole === 'prince'
+      ? 'Royal Crown Prince'
+      : npc.familyRole === 'princess'
+      ? 'Royal Princess'
+      : npc.familyRole === 'noble_heir'
+      ? 'Hereditary Noble Heir'
+      : npc.familyRole === 'child'
+      ? 'Village Youth'
+      : spousePartner
+      ? `Spouse of ${spousePartner.name}`
+      : null;
 
   return (
     <ModalShell
       title={`${npc.name} (Lv ${npc.level})`}
-      subtitle={`${npc.occupation || npc.title} · ${raceLabel} ${rankLabel}${transportLabel} · ${npc.powerRating.toLocaleString()} PWR${npc.marriageable ? ` · Trust ${trust}/100` : ''}`}
+      subtitle={`${genderBadge} · ${npc.occupation || npc.title} · ${raceLabel} ${rankLabel} · ${npc.powerRating.toLocaleString()} PWR`}
       onClose={onClose}
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4">
-        {/* Authority & Power Comparison Bar */}
+        {/* Authority & Gender & Schedule Strip */}
         <div
           className={`rounded border px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
             hasAuthority
@@ -161,131 +210,140 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
           <div className="flex items-center gap-1.5 font-semibold">
             {hasAuthority ? <Shield className="w-3.5 h-3.5 text-sky-400" /> : <Lock className="w-3.5 h-3.5 text-rose-400" />}
             <span>
-              Your Authority: Rank {auth.authorityRank}/5 ({auth.authorityTitle} · {auth.combatPower.toLocaleString()} PWR)
+              Auth Rank {auth.authorityRank}/5 · {auth.combatPower.toLocaleString()} PWR
             </span>
           </div>
-          <div className="flex items-center gap-3 font-mono-num text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 font-mono-num text-[11px]">
+            <span
+              className={`px-2 py-0.5 rounded border font-bold ${
+                npc.gender === 'female'
+                  ? 'border-rose-400/50 bg-rose-950/50 text-rose-200'
+                  : 'border-sky-400/50 bg-sky-950/50 text-sky-200'
+              }`}
+            >
+              {genderBadge}
+            </span>
+            {familyNote && (
+              <span className="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-950/35 text-amber-200">
+                {familyNote}
+              </span>
+            )}
             <span
               className={`px-2 py-0.5 rounded border ${
                 !sched.isAwake
                   ? 'border-indigo-500/40 bg-indigo-950/50 text-indigo-300'
-                  : sched.label === 'Night Watch' || sched.label === 'Night Innkeeper'
-                  ? 'border-amber-500/40 bg-amber-950/40 text-amber-300'
                   : 'border-emerald-500/35 bg-emerald-950/35 text-emerald-300'
               }`}
             >
               {sched.label}
             </span>
-            {typeof npc.wealthGold === 'number' && (
-              <span className="text-amber-300 font-bold">
-                Purse: {npc.wealthGold.toLocaleString()} G
-              </span>
-            )}
-            <span>
-              Required: Auth Rank {npc.requiredAuthority}
-            </span>
           </div>
         </div>
 
-        {/* Portrait & Dialogue */}
+        {/* Portrait, Dialogue, Trust & Romance Love Bar */}
         <div className="flex flex-col sm:flex-row gap-4 rounded border border-slate-700 bg-[#0d111a] p-4">
           <div className="w-20 h-20 rounded border border-amber-500/40 bg-[#182032] flex items-center justify-center shrink-0">
             <canvas ref={portraitRef} width={80} height={80} className="pixelated" />
           </div>
-          <div className="flex-1 space-y-2">
+          <div className="flex-1 space-y-2.5">
             <p className="text-sm text-slate-200 leading-relaxed">
               “{!sched.isAwake ? `Zzz... (${npc.name} is fast asleep until morning)` : replyText || baseDialogue}”
             </p>
             {npc.backstory && (
               <div className="rounded border border-slate-800 bg-[#121826] px-3 py-2 text-[11px] text-slate-300 leading-relaxed">
-                <span className="font-bold text-amber-300">Life Story: </span>
+                <span className="font-bold text-amber-300">Background: </span>
                 {npc.backstory}
               </div>
             )}
-            {npc.marriageable && hasAuthority && sched.isAwake && (
-              <div className="pt-1">
-                <div className="flex justify-between text-[11px] font-mono-num text-rose-300 mb-1">
-                  <span className="flex items-center gap-1">
-                    <Heart className="w-3 h-3 fill-rose-400 text-rose-400" />
-                    Trust &amp; Affection
-                  </span>
-                  <span>{trust} / 100</span>
+            {hasAuthority && sched.isAwake && !isChild && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <div>
+                  <div className="flex justify-between text-[11px] font-mono-num text-amber-300 mb-1">
+                    <span>Familiarity / Trust</span>
+                    <span>{trust} / 100</span>
+                  </div>
+                  <div className="h-2 w-full rounded-sm bg-slate-800 overflow-hidden">
+                    <div className="h-full bg-amber-400 transition-[width] duration-200" style={{ width: `${Math.min(100, trust)}%` }} />
+                  </div>
                 </div>
-                <div className="h-2 w-full rounded-sm bg-slate-800 overflow-hidden">
-                  <div className="h-full bg-rose-500 transition-[width] duration-200" style={{ width: `${Math.min(100, trust)}%` }} />
-                </div>
-                <div className="text-[11px] text-slate-400 mt-1">Spouse Blessing: {npc.spouseBuffText}</div>
+                {romanceEligible && (
+                  <div>
+                    <div className="flex justify-between text-[11px] font-mono-num text-rose-300 mb-1">
+                      <span className="flex items-center gap-1">
+                        <Heart className="w-3 h-3 fill-rose-400 text-rose-400" />
+                        Love Bar (Need &gt;80%)
+                      </span>
+                      <span>{love}%</span>
+                    </div>
+                    <div className="h-2 w-full rounded-sm bg-slate-800 overflow-hidden">
+                      <div className="h-full bg-rose-500 transition-[width] duration-200" style={{ width: `${Math.min(100, love)}%` }} />
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
+            {npc.marriageable && romanceEligible && npc.spouseBuffText && (
+              <div className="text-[11px] text-rose-300/90">Marriage Perk: {npc.spouseBuffText}</div>
             )}
           </div>
         </div>
 
         {/* Sleeping Lockout vs Authority Gate vs Active Actions */}
         {!sched.isAwake ? (
-          <div className="rounded border border-indigo-500/45 bg-[#12172a] p-4 space-y-2.5">
+          <div className="rounded border border-indigo-500/45 bg-[#12172a] p-4 space-y-2">
             <div className="flex items-center gap-2 text-sm font-bold text-indigo-300">
               <Moon className="w-4 h-4" />
               Resting Indoors ({sched.sleepHoursText})
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Like real citizens of Aethervale, {npc.name} retires at night to rest and regain strength. Only Tavern Innkeepers and Lantern Guards remain on duty after dark.
+            <p className="text-xs text-slate-300">
+              {npc.name} is asleep behind shuttered doors. Rest at an Innkeeper or your Homestead Bed until dawn (06:00 AM).
             </p>
-            <div className="text-xs text-amber-300 font-medium">
-              Tip: Visit an Innkeeper in any capital or return to your Homestead Bed to Sleep Until Dawn (06:00 AM).
-            </div>
           </div>
         ) : !hasAuthority ? (
           <div className="rounded border border-rose-500/40 bg-[#131926] p-4 space-y-2">
             <div className="flex items-center gap-2 text-sm font-bold text-rose-300">
               <Lock className="w-4 h-4" />
-              Audience &amp; Trade Locked — Higher Authority Required
+              Audience Locked — Authority Rank {npc.requiredAuthority} Required
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              {npc.name} (Lv {npc.level} · {npc.powerRating.toLocaleString()} PWR) only grants audiences, training secrets, and high-tier trade to champions of <strong>Authority Rank {npc.requiredAuthority}+</strong>.
-            </p>
             <div className="text-xs text-amber-300 font-mono-num">
-              Next Step: {auth.nextRankHint} · Or carry a Royal Audience Seal in your satchel (+1 Rank).
+              {auth.nextRankHint} · Or carry a Royal Audience Seal (+1 Rank).
             </div>
           </div>
         ) : (
           <>
-            {/* Tabs: Talk & Quests vs Trade & Barter */}
             <div className="flex items-center justify-between gap-2 border-b border-slate-700 pb-2">
               <div className="flex gap-2">
                 <button
                   onClick={() => setActiveTab('talk')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                  className={`min-h-[38px] flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
                     activeTab === 'talk'
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-[#0d111a] text-slate-300 border border-slate-700 hover:border-slate-500'
                   }`}
                 >
                   <MessageCircle className="w-3.5 h-3.5" />
-                  Talk &amp; Quests
+                  Talk, Gifts &amp; Quests
                 </button>
                 <button
                   onClick={() => setActiveTab('trade')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                  className={`min-h-[38px] flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
                     activeTab === 'trade'
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-[#0d111a] text-slate-300 border border-slate-700 hover:border-slate-500'
                   }`}
                 >
                   <ShoppingBag className="w-3.5 h-3.5" />
-                  Trade &amp; Barter ({npc.tradeItems?.length || 0})
+                  Trade ({npc.tradeItems?.length || 0})
                 </button>
               </div>
-              <div className="text-xs font-mono-num text-amber-400">
-                Your Gold: {player.gold} G
-              </div>
+              <div className="text-xs font-mono-num text-amber-400">Gold: {player.gold} G</div>
             </div>
 
             {activeTab === 'talk' ? (
               <div className="space-y-4">
-                {/* Clickable Dialogue Topics */}
                 {npc.dialogueTopics && npc.dialogueTopics.length > 0 && (
                   <div className="rounded border border-slate-700 bg-[#0d111a] p-3.5 space-y-2">
-                    <div className="text-xs font-bold text-amber-300">Conversation Topics</div>
+                    <div className="text-xs font-bold text-amber-300">Meaningful Topics</div>
                     <div className="flex flex-wrap gap-2">
                       {npc.dialogueTopics.map((tp) => {
                         const topicKey = `${npcId}:${tp.id}`;
@@ -298,11 +356,11 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                             disabled={lockedTopic}
                             onClick={() => {
                               setReplyText(tp.response);
-                              if (!seen && tp.trustBonus) {
-                                onTalkTopic(npcId, topicKey, tp.trustBonus);
+                              if (!seen && (tp.trustBonus || tp.loveBonus)) {
+                                onTalkTopic(npcId, topicKey, tp.trustBonus || 0, tp.loveBonus || 0);
                               }
                             }}
-                            className={`px-3 py-1.5 rounded border text-xs font-semibold transition-colors ${
+                            className={`min-h-[38px] px-3 py-1.5 rounded border text-xs font-semibold transition-colors ${
                               lockedTopic
                                 ? 'border-slate-800 bg-slate-900 text-slate-500 cursor-not-allowed'
                                 : seen
@@ -310,9 +368,13 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                                 : 'border-amber-500/45 bg-amber-950/25 text-amber-200 hover:border-amber-300 cursor-pointer'
                             }`}
                           >
-                            {lockedTopic ? `🔒 [Auth ${reqAuth}] ` : ''}
+                            {lockedTopic ? `[Auth ${reqAuth}] ` : ''}
                             {tp.label}
-                            {!seen && !lockedTopic && tp.trustBonus ? ` (+${tp.trustBonus} Trust)` : ''}
+                            {!seen && !lockedTopic && tp.loveBonus
+                              ? ` (+${tp.loveBonus}% Love)`
+                              : !seen && !lockedTopic && tp.trustBonus
+                              ? ` (+${tp.trustBonus} Trust)`
+                              : ''}
                           </button>
                         );
                       })}
@@ -320,11 +382,10 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                   </div>
                 )}
 
-                {/* Quick Actions */}
                 <div className="flex flex-wrap gap-2">
                   <button
                     onClick={handleChat}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded border border-slate-600 bg-[#0d111a] hover:border-amber-400 text-xs font-semibold text-slate-200 cursor-pointer"
+                    className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 rounded border border-slate-600 bg-[#0d111a] hover:border-amber-400 text-xs font-semibold text-slate-200 cursor-pointer"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     Small Talk
@@ -335,24 +396,50 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                       <button
                         onClick={() => {
                           onInnRest();
-                          setReplyText('Enjoy a warm hearth and hot roast! You look fully rested and ready for the wilds.');
+                          setReplyText('Enjoy a warm hearth and hot roast! Full HP & MP restored.');
                         }}
-                        className="flex items-center gap-1.5 px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                        className="min-h-[40px] flex items-center gap-1.5 px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
                       >
                         <Utensils className="w-3.5 h-3.5" />
-                        Rest &amp; Feast (15 G · Full HP/MP)
+                        Rest &amp; Feast (15 G)
                       </button>
                       <button
                         onClick={() => {
                           onSleepUntilDawn(15);
-                          setReplyText('Fresh linen and quiet dreams—welcome to a crisp dawn morning!');
+                          setReplyText('Fresh linen and quiet dreams—welcome to crisp morning dawn!');
                         }}
-                        className="flex items-center gap-1.5 px-4 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+                        className="min-h-[40px] flex items-center gap-1.5 px-4 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
                       >
                         <Sun className="w-3.5 h-3.5" />
-                        Sleep Until Dawn (06:00 AM · 15 G)
+                        Sleep Until Dawn (15 G)
                       </button>
                     </>
+                  )}
+
+                  {(npc.role === 'blacksmith' || npc.isDwarvenSmith) && (
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onOpenRepairs();
+                      }}
+                      className="min-h-[40px] flex items-center gap-1.5 px-4 py-2 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold cursor-pointer"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      {npc.isDwarvenSmith ? 'Dwarven Runeforge (100% Repair)' : 'Repair Equipment'}
+                    </button>
+                  )}
+
+                  {npc.role === 'stablemaster' && (
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onOpenStables();
+                      }}
+                      className="min-h-[40px] flex items-center gap-1.5 px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Stables: Horses &amp; Carriages
+                    </button>
                   )}
 
                   {npc.role === 'merchant' && (
@@ -361,18 +448,18 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                         onClose();
                         onOpenMarket();
                       }}
-                      className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+                      className="min-h-[40px] px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
                     >
-                      Open Regional Caravan Market
+                      Open Regional Market
                     </button>
                   )}
 
-                  {npc.marriageable && !isMarried && (
+                  {romanceEligible && !isMarried && (
                     <button
                       onClick={() => onProposeMarriage(npcId)}
-                      disabled={trust < 80 || !hasRing || !!world.marriedNpcId}
-                      className={`flex items-center gap-1.5 px-4 py-2 rounded text-xs font-bold ${
-                        trust >= 80 && hasRing && !world.marriedNpcId
+                      disabled={love <= 80 || !hasRing || !queenStoryReady || !!world.marriedNpcId}
+                      className={`min-h-[40px] flex items-center gap-1.5 px-4 py-2 rounded text-xs font-bold ${
+                        love > 80 && hasRing && queenStoryReady && !world.marriedNpcId
                           ? 'bg-rose-500 hover:bg-rose-400 text-white cursor-pointer'
                           : 'bg-slate-800 text-slate-400 cursor-not-allowed'
                       }`}
@@ -380,16 +467,18 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                       <Heart className="w-3.5 h-3.5" />
                       {world.marriedNpcId
                         ? 'Already Married'
-                        : trust < 80
-                        ? `Propose (Need 80 Trust)`
+                        : !queenStoryReady
+                        ? 'Complete Fallen Crown Quest First'
+                        : love <= 80
+                        ? `Propose Marriage (Love >80%, Now ${love}%)`
                         : !hasRing
-                        ? 'Need Ring of Eternity (Blacksmith)'
+                        ? 'Need Ring of Eternity'
                         : 'Propose Marriage!'}
                     </button>
                   )}
                 </div>
 
-                {/* Noble Hereditary Fief Development Charter */}
+                {/* Noble Fief Governance */}
                 {npc.governsFief && FIEF_PROVINCES[npc.governsFief] && (() => {
                   const fiefMeta = FIEF_PROVINCES[npc.governsFief];
                   const curTier = world.fiefDevelopment?.[npc.governsFief] || 1;
@@ -404,24 +493,18 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                           <Crown className="w-4 h-4 text-amber-400" />
                           Province Governance: {fiefMeta.tierNames[curTier - 1]}
                         </div>
-                        <span className="text-[11px] font-mono-num text-amber-300">
-                          Development Tier {curTier}/3
-                        </span>
+                        <span className="text-[11px] font-mono-num text-amber-300">Tier {curTier}/3</span>
                       </div>
                       <p className="text-xs text-slate-300">{fiefMeta.tierDescriptions[curTier - 1]}</p>
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <span className="text-[11px] text-emerald-400">
-                          Province Specialty: {fiefMeta.specialty}
-                        </span>
+                        <span className="text-[11px] text-emerald-400">Specialty: {fiefMeta.specialty}</span>
                         {isMax ? (
-                          <span className="text-xs font-bold text-emerald-400">Golden Age Charter Complete</span>
+                          <span className="text-xs font-bold text-emerald-400">Golden Age Complete</span>
                         ) : (
                           <button
                             onClick={() => {
                               onDevelopFief(npcId, npc.governsFief!);
-                              setReplyText(
-                                `With your investment, ${fiefMeta.tierNames[curTier]} rises across our hereditary lands! Our house remembers loyal patrons.`
-                              );
+                              setReplyText(`${fiefMeta.tierNames[curTier]} rises across our hereditary estate!`);
                             }}
                             disabled={!canAffordUpgrade}
                             className={`px-3.5 py-1.5 rounded text-xs font-bold ${
@@ -430,7 +513,7 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                                 : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                             }`}
                           >
-                            Invest &amp; Develop Tier {curTier + 1} ({upgradeCost} G)
+                            Develop Tier {curTier + 1} ({upgradeCost} G)
                           </button>
                         )}
                       </div>
@@ -438,7 +521,7 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                   );
                 })()}
 
-                {/* Personal Trust Quest */}
+                {/* Personal NPC Quest */}
                 {npcQuest && questState && (
                   <div className="rounded border border-slate-700 bg-[#0d111a] p-4 space-y-2">
                     <div className="flex items-center justify-between">
@@ -471,23 +554,38 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                   </div>
                 )}
 
-                {/* Gift Giving */}
-                {npc.marriageable && (
+                {/* Daily-Capped Gifting (Available for all adult NPCs, fuels Trust & Opposite-Sex Love) */}
+                {!isChild && (
                   <div className="rounded border border-slate-700 bg-[#0d111a] p-4 space-y-2.5">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
-                      <Gift className="w-4 h-4 text-rose-400" />
-                      Offer a Gift to Build Trust
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                        <Gift className="w-4 h-4 text-rose-400" />
+                        Offer Gift
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono-num font-bold ${
+                          giftsGivenToday >= DAILY_GIFT_CAP ? 'text-rose-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        Today: {giftsGivenToday} / {DAILY_GIFT_CAP}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Favorites: {npc.favoriteGifts.map((g) => ITEMS[g]?.name).join(', ')}
-                    </div>
+                    {npc.favoriteGifts.length > 0 && (
+                      <div className="text-[11px] text-slate-400">
+                        Favorites: {npc.favoriteGifts.map((g) => ITEMS[g]?.name).filter(Boolean).join(', ')}
+                      </div>
+                    )}
 
-                    {giftableItems.length === 0 ? (
+                    {giftsGivenToday >= DAILY_GIFT_CAP ? (
+                      <div className="text-xs text-amber-300/90">
+                        Daily gift limit reached ({DAILY_GIFT_CAP}/{DAILY_GIFT_CAP}). Sleep or return tomorrow!
+                      </div>
+                    ) : giftableItems.length === 0 ? (
                       <div className="text-xs text-slate-500">
-                        No preferred gifts in your satchel. Brew Moonlit Bouquets, buy Reserve Wine, or gather ores/herbs!
+                        Your bag has no giftable items right now.
                       </div>
                     ) : (
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto pr-1">
                         {giftableItems.map((entry) => {
                           const item = ITEMS[entry.itemId];
                           const isFav = npc.favoriteGifts.includes(item.id);
@@ -495,12 +593,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                             <button
                               key={entry.itemId}
                               onClick={() => {
-                                onGiveGift(npcId, entry.itemId);
-                                setReplyText(
-                                  isFav
-                                    ? `Oh! ${item.name} is my absolute favorite! Thank you so much!`
-                                    : `Thank you for the ${item.name}, I truly appreciate it.`
-                                );
+                                const msg = onGiveGift(npcId, entry.itemId);
+                                setReplyText(msg);
                               }}
                               className={`px-3 py-1.5 rounded border text-xs font-semibold cursor-pointer ${
                                 TIER_COLORS[item.tier].border
@@ -516,21 +610,17 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                 )}
               </div>
             ) : (
-              /* TRADE & BARTER TAB */
               <div className="space-y-4">
-                {/* NPC Stock */}
                 <div className="rounded border border-slate-700 bg-[#0d111a] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-amber-300">
-                      {npc.name}&apos;s Personal Stock
-                    </span>
+                    <span className="font-bold text-amber-300">{npc.name}&apos;s Personal Stock</span>
                     <span className="text-[11px] text-slate-400">
                       Trust Discount: {Math.round((1 - trustDiscount) * 100)}% off
                     </span>
                   </div>
 
                   {!npc.tradeItems || npc.tradeItems.length === 0 ? (
-                    <div className="text-xs text-slate-500">This citizen has no wares to sell today, but will buy goods from your satchel below.</div>
+                    <div className="text-xs text-slate-500">No items for sale today, but you can sell bag goods below.</div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {npc.tradeItems.map((offer) => {
@@ -566,7 +656,7 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                                   : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                               }`}
                             >
-                              {lockedOffer ? `🔒 Requires Auth ${minAuth}` : `Buy · ${price} G`}
+                              {lockedOffer ? `Requires Auth ${minAuth}` : `Buy · ${price} G`}
                             </button>
                           </div>
                         );
@@ -575,7 +665,6 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                   )}
                 </div>
 
-                {/* Sell from Player Satchel */}
                 <div className="rounded border border-slate-700 bg-[#0d111a] p-3.5 space-y-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
                     <Coins className="w-3.5 h-3.5 text-amber-400" />

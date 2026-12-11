@@ -1,19 +1,20 @@
 import React, { useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, Coins, FlaskConical, Hammer, Scale } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, Coins, FlaskConical, Hammer, Scale, Wrench } from 'lucide-react';
 import { ITEMS, RECIPES, SHOP_STOCK_BY_ZONE, TIER_COLORS, TRADE_PRODUCER_MAP, ZONES } from '../../data/worldData';
-import { PlayerState, WorldState } from '../../types/game';
-import { getDerivedStats, getItemCount, getItemMarketPrice } from '../../utils/rpgLogic';
+import { EquipSlot, PlayerState, WorldState } from '../../types/game';
+import { getDerivedStats, getDurabilityRatio, getItemCount, getItemMarketPrice, getRepairInfo } from '../../utils/rpgLogic';
 import { ModalShell } from './ModalShell';
 
 interface ProfessionModalProps {
   player: PlayerState;
   world: WorldState;
-  initialTab?: 'blacksmith' | 'alchemist' | 'merchant';
+  initialTab?: 'blacksmith' | 'alchemist' | 'merchant' | 'repairs';
   onClose: () => void;
   onCraftRecipe: (recipeId: string) => void;
   onBuyItem: (itemId: string) => void;
   onSellItem: (itemId: string) => void;
   onSellAllItem: (itemId: string) => void;
+  onRepairEquipment: (isDwarvenSmith: boolean) => void;
 }
 
 export const ProfessionModal: React.FC<ProfessionModalProps> = ({
@@ -25,8 +26,9 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
   onBuyItem,
   onSellItem,
   onSellAllItem,
+  onRepairEquipment,
 }) => {
-  const [tab, setTab] = useState<'blacksmith' | 'alchemist' | 'merchant'>(initialTab);
+  const [tab, setTab] = useState<'blacksmith' | 'alchemist' | 'merchant' | 'repairs'>(initialTab);
   const stats = getDerivedStats(player, world);
 
   const profRecipes = RECIPES.filter((r) => r.profession === tab);
@@ -36,6 +38,11 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
   const shopItems = SHOP_STOCK_BY_ZONE[zoneMarketId] || SHOP_STOCK_BY_ZONE.solgard || [];
   const tradeGoods = Object.keys(TRADE_PRODUCER_MAP);
 
+  const isDwarvenForgeZone =
+    player.zone === 'ironpeak' || player.zone === 'fief_goldvein' || player.zone === 'guild_castle';
+  const repairInfo = getRepairInfo(player, world, isDwarvenForgeZone);
+  const dur = player.durability || { weapon: 85, weaponMax: 85, armor: 85, armorMax: 85, ring: 85, ringMax: 85 };
+
   const sellableMaterials = player.inventory.filter((entry) => {
     const item = ITEMS[entry.itemId];
     return item && item.category === 'material' && entry.qty > 0;
@@ -43,7 +50,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
 
   return (
     <ModalShell
-      title="Professions & Regional Market Exchange"
+      title="Professions, Repairs & Regional Market"
       subtitle={`Gold: ${player.gold} G · Blacksmith Lv ${player.professions.blacksmith.level} · Alchemist Lv ${player.professions.alchemist.level} · Merchant Lv ${player.professions.merchant.level}`}
       onClose={onClose}
     >
@@ -56,6 +63,12 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
             onClick={() => setTab('blacksmith')}
           />
           <TabBtn
+            active={tab === 'repairs'}
+            icon={<Wrench className="w-4 h-4" />}
+            label="Blacksmith Repairs"
+            onClick={() => setTab('repairs')}
+          />
+          <TabBtn
             active={tab === 'alchemist'}
             icon={<FlaskConical className="w-4 h-4" />}
             label={`Alchemist (Lv ${player.professions.alchemist.level})`}
@@ -64,7 +77,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
           <TabBtn
             active={tab === 'merchant'}
             icon={<Scale className="w-4 h-4" />}
-            label={`Market & Material Exchange (Lv ${player.professions.merchant.level})`}
+            label={`Market & Trade (Lv ${player.professions.merchant.level})`}
             onClick={() => setTab('merchant')}
           />
         </div>
@@ -113,7 +126,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                   <button
                     onClick={() => onCraftRecipe(rec.id)}
                     disabled={!canCraft}
-                    className={`w-full py-2 rounded text-xs font-bold transition-colors ${
+                    className={`w-full min-h-[40px] py-2 rounded text-xs font-bold transition-colors ${
                       canCraft
                         ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
                         : 'bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -124,6 +137,94 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {tab === 'repairs' && (
+          <div className="space-y-4">
+            <div
+              className={`rounded border p-4 space-y-2 ${
+                isDwarvenForgeZone ? 'border-emerald-500/45 bg-emerald-950/20' : 'border-amber-500/45 bg-[#0d111a]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-bold text-amber-300">
+                  {isDwarvenForgeZone ? 'Dwarven Master Runeforge (100% Full Restoration)' : 'Town Blacksmith Anvil'}
+                </span>
+                {repairInfo.discountPct > 0 && (
+                  <span className="text-xs font-mono-num text-emerald-400">
+                    Hunter Guild Discount: -{repairInfo.discountPct}%
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {isDwarvenForgeZone
+                  ? 'Dwarven Runesmiths restore Unique, Legendary, and Mythic gear cleanly back to 100% peak durability with zero degradation.'
+                  : 'Standard blacksmiths struggle with Unique, Legendary, and Mythic alloys—emergency repairs restore durability up to 75% max cap. Visit Ironpeak Citadel, Goldvein Manor, or Grand Guild Hall for full Dwarven restoration!'}
+              </p>
+
+              {repairInfo.restrictedByWar && (
+                <div className="rounded border border-rose-500/60 bg-rose-950/45 p-3 flex items-start gap-2 text-xs text-rose-200">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>
+                    Racial Tensions Embargo Active! Dwarven smiths currently refuse non-Dwarven clients unless you hold Silver+ Guild Rank or 40+ Ironpeak Reputation.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {(['weapon', 'armor', 'ring'] as EquipSlot[]).map((slot) => {
+                const id = player.equipment[slot];
+                const item = id ? ITEMS[id] : null;
+                const cur = slot === 'weapon' ? dur.weapon : slot === 'armor' ? dur.armor : dur.ring;
+                const max = slot === 'weapon' ? dur.weaponMax : slot === 'armor' ? dur.armorMax : dur.ringMax;
+                const pct = Math.round(getDurabilityRatio(cur, max) * 100);
+                return (
+                  <div key={slot} className="rounded border border-slate-700 bg-[#0d111a] p-3.5 space-y-2">
+                    <div className="text-[11px] uppercase text-slate-400">{slot}</div>
+                    <div className={`text-xs font-bold ${item ? TIER_COLORS[item.tier].text : 'text-slate-500'}`}>
+                      {item ? `${item.name} (${item.tier})` : 'Empty'}
+                    </div>
+                    {item && (
+                      <>
+                        <div className="flex justify-between text-xs font-mono-num">
+                          <span className="text-slate-400">Condition</span>
+                          <span className={pct < 20 ? 'text-rose-400 font-bold' : pct < 50 ? 'text-amber-300' : 'text-emerald-300'}>
+                            {Math.round(cur)}/{max} ({pct}%)
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded bg-slate-900 overflow-hidden">
+                          <div
+                            className={`h-full ${pct < 20 ? 'bg-rose-500' : pct < 50 ? 'bg-amber-400' : 'bg-emerald-500'}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {pct < 20 ? 'CRITICAL: -50% gear stats' : pct < 50 ? 'Worn: -20% gear stats' : 'Full Combat Efficiency'}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              onClick={() => onRepairEquipment(isDwarvenForgeZone)}
+              disabled={repairInfo.restrictedByWar || repairInfo.missingPoints === 0 || player.gold < repairInfo.totalCost}
+              className={`w-full min-h-[46px] rounded font-bold text-sm transition-colors ${
+                repairInfo.restrictedByWar || repairInfo.missingPoints === 0 || player.gold < repairInfo.totalCost
+                  ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+              }`}
+            >
+              {repairInfo.restrictedByWar
+                ? 'Refused During Racial Conflict'
+                : repairInfo.missingPoints === 0
+                ? 'All Equipped Gear at Maximum Condition'
+                : `Repair All Equipment (${repairInfo.totalCost} G)`}
+            </button>
           </div>
         )}
 
@@ -141,7 +242,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Defeated monsters drop raw pelts, cores, scales, and herbs instead of coins. Sell your haul here at any Village, Capital, Noble Estate, or Guild Market!
+                Defeated monsters drop raw pelts, cores, scales, ores, and herbs instead of coins. Trade across cities where demand runs highest!
               </p>
 
               {sellableMaterials.length === 0 ? (
@@ -173,14 +274,14 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                         <div className="flex gap-2 pt-1.5 border-t border-slate-800">
                           <button
                             onClick={() => onSellItem(item.id)}
-                            className="flex-1 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
+                            className="flex-1 min-h-[38px] py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
                           >
                             Sell 1 (+{unitPrice} G)
                           </button>
                           {entry.qty > 1 && (
                             <button
                               onClick={() => onSellAllItem(item.id)}
-                              className="flex-1 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+                              className="flex-1 min-h-[38px] py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
                             >
                               Sell All (+{totalPrice} G)
                             </button>
@@ -197,14 +298,14 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
             <div>
               <div className="flex items-center justify-between mb-2">
                 <h3 className="text-sm font-bold text-slate-100">
-                  Real-Time Kingdom Caravan Market ({ZONES[zoneMarketId].name})
+                  Regional Caravan Trade Exchange ({ZONES[zoneMarketId].name})
                 </h3>
                 <span className="text-xs text-amber-300 font-mono-num">
-                  Trade Profit Bonus: +{Math.round((stats.tradeMult - 1) * 100)}%
+                  Spread Rule: Local Sell &lt; Local Buy
                 </span>
               </div>
               <p className="text-xs text-slate-400 mb-3">
-                Prices shift in real time across kingdoms and villages. Buy goods cheap in their home realm and haul them overland via Forest Routes for high merchant profit!
+                Earn merchant profits by buying low in producer towns and hauling cargo overland by Horse or Carriage to high-demand cities!
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -231,14 +332,14 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-400 mt-0.5">
-                          Cheapest in: {producer} · Owned: <span className="text-amber-300 font-mono-num">{owned}</span>
+                          Producer: {producer} · Owned: <span className="text-amber-300 font-mono-num">{owned}</span>
                         </div>
                       </div>
                       <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
                         <button
                           onClick={() => onBuyItem(tId)}
                           disabled={player.gold < buyPrice}
-                          className={`flex-1 py-1.5 rounded text-xs font-bold ${
+                          className={`flex-1 min-h-[38px] py-1.5 rounded text-xs font-bold ${
                             player.gold >= buyPrice
                               ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
                               : 'bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -249,7 +350,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                         <button
                           onClick={() => onSellItem(tId)}
                           disabled={owned <= 0}
-                          className={`flex-1 py-1.5 rounded text-xs font-bold ${
+                          className={`flex-1 min-h-[38px] py-1.5 rounded text-xs font-bold ${
                             owned > 0
                               ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
                               : 'bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -274,6 +375,7 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                     const item = ITEMS[id];
                     if (!item) return null;
                     const ts = TIER_COLORS[item.tier];
+                    const buyPrice = getItemMarketPrice(id, zoneMarketId, world, false, stats.tradeMult);
                     return (
                       <div key={id} className={`rounded border p-3 bg-[#0d111a] flex flex-col justify-between gap-2 ${ts.border}`}>
                         <div>
@@ -282,14 +384,14 @@ export const ProfessionModal: React.FC<ProfessionModalProps> = ({
                         </div>
                         <button
                           onClick={() => onBuyItem(id)}
-                          disabled={player.gold < item.baseValue}
-                          className={`w-full py-1.5 rounded text-xs font-bold ${
-                            player.gold >= item.baseValue
+                          disabled={player.gold < buyPrice}
+                          className={`w-full min-h-[38px] py-1.5 rounded text-xs font-bold ${
+                            player.gold >= buyPrice
                               ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
                               : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                           }`}
                         >
-                          Buy ({item.baseValue} G)
+                          Buy ({buyPrice} G)
                         </button>
                       </div>
                     );
@@ -311,7 +413,7 @@ const TabBtn: React.FC<{ active: boolean; icon: React.ReactNode; label: string; 
 }) => (
   <button
     onClick={onClick}
-    className={`flex items-center gap-2 px-3.5 py-2 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+    className={`min-h-[40px] flex items-center gap-2 px-3.5 py-2 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
       active ? 'bg-amber-500 text-slate-950' : 'bg-[#0d111a] border border-slate-700 text-slate-300 hover:border-slate-500'
     }`}
   >

@@ -1,15 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CLASSES, RACES } from '../data/worldData';
 import { getHeroSprite } from '../engine/pixelSprites';
-import { CombatClassId, RaceId } from '../types/game';
+import { CombatClassId, Gender, RaceId } from '../types/game';
 
 interface CharacterCreatorProps {
-  onConfirm: (name: string, race: RaceId, classId: CombatClassId) => void;
+  onConfirm: (name: string, race: RaceId, classId: CombatClassId, gender: Gender) => void;
   onBack: () => void;
 }
 
 export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ onConfirm, onBack }) => {
   const [name, setName] = useState('Aelric');
+  const [gender, setGender] = useState<Gender>('male');
   const [race, setRace] = useState<RaceId>('human');
   const [classId, setClassId] = useState<CombatClassId>('warrior');
   const previewRef = useRef<HTMLCanvasElement | null>(null);
@@ -23,7 +24,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ onConfirm, o
       if (!ctx) return;
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, c.width, c.height);
-      const spr = getHeroSprite(race, classId, 'Lower', frame, 'down');
+      const spr = getHeroSprite(race, classId, 'Lower', frame, 'down', gender);
       ctx.drawImage(spr, 8, 8, 80, 80);
     };
     draw();
@@ -32,39 +33,73 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ onConfirm, o
       draw();
     }, 350);
     return () => clearInterval(timer);
-  }, [race, classId]);
+  }, [race, classId, gender]);
 
   const selectedRace = RACES[race];
   const selectedClass = CLASSES[classId];
 
   return (
-    <div className="w-full h-full bg-[#0d111a] flex items-center justify-center p-4 md:p-8 overflow-y-auto">
-      <div className="w-full max-w-5xl rounded-lg border border-slate-700/80 bg-[#131926] p-6 md:p-8 flex flex-col gap-6">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+    <div className="w-full h-[100dvh] bg-[#0d111a] flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+      <div className="w-full max-w-5xl rounded-lg border border-slate-700/80 bg-[#131926] p-4 sm:p-6 md:p-8 flex flex-col gap-4 sm:gap-6 my-auto">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3 sm:pb-4">
           <div>
-            <h1 className="text-2xl font-bold font-display text-amber-300">Forge Your Hero</h1>
-            <p className="text-xs text-slate-400 mt-1">Select your lineage and combat calling. Non-combat professions unlock in-game.</p>
+            <h1 className="text-xl sm:text-2xl font-bold font-display text-amber-300">Forge Your Hero</h1>
+            <p className="text-xs text-slate-400 mt-1">Select your lineage, gender, and combat calling. Guilds & professions await in Aethervale.</p>
           </div>
           <button
             onClick={onBack}
-            className="px-4 py-2 rounded border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+            className="min-h-[44px] px-4 py-2 rounded border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
           >
             Back
           </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left: Preview & Name */}
-          <div className="lg:col-span-4 flex flex-col gap-4 bg-[#0f1420] rounded border border-slate-800 p-5">
-            <div className="flex flex-col items-center gap-3 py-2">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
+          {/* Left: Preview, Name & Gender */}
+          <div className="lg:col-span-4 flex flex-col gap-3.5 bg-[#0f1420] rounded border border-slate-800 p-4 sm:p-5">
+            <div className="flex flex-col items-center gap-2.5 py-1">
               <div className="w-24 h-24 rounded border border-amber-500/30 bg-[#182032] flex items-center justify-center">
                 <canvas ref={previewRef} width={96} height={96} className="pixelated" />
               </div>
               <div className="text-center">
                 <div className="text-sm font-bold text-slate-100">{name || 'Aetherborn'}</div>
                 <div className="text-xs text-amber-400">
-                  Lower · {selectedClass.tiers[0].title}
+                  {gender === 'male' ? '♂ Male' : '♀ Female'} · {selectedClass.tiers[0].title}
                 </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Gender</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGender('male');
+                    if (name === 'Aelira') setName('Aelric');
+                  }}
+                  className={`min-h-[44px] rounded border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    gender === 'male'
+                      ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                      : 'border-slate-700 bg-[#161e2e] text-slate-400 hover:border-slate-500'
+                  }`}
+                >
+                  ♂ Male
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGender('female');
+                    if (name === 'Aelric') setName('Aelira');
+                  }}
+                  className={`min-h-[44px] rounded border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    gender === 'female'
+                      ? 'border-rose-400 bg-rose-500/15 text-rose-200'
+                      : 'border-slate-700 bg-[#161e2e] text-slate-400 hover:border-slate-500'
+                  }`}
+                >
+                  ♀ Female
+                </button>
               </div>
             </div>
 
@@ -75,7 +110,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ onConfirm, o
                 maxLength={18}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full rounded border border-slate-700 bg-[#161e2e] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-400"
+                className="w-full min-h-[42px] rounded border border-slate-700 bg-[#161e2e] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-400"
                 placeholder="Enter hero name..."
               />
             </div>
@@ -101,7 +136,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ onConfirm, o
           </div>
 
           {/* Right: Race & Class Selectors */}
-          <div className="lg:col-span-8 flex flex-col gap-5">
+          <div className="lg:col-span-8 flex flex-col gap-4">
             <div>
               <div className="text-xs font-semibold text-slate-400 mb-2">1. Choose Race</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -156,10 +191,10 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ onConfirm, o
           </div>
         </div>
 
-        <div className="flex justify-end border-t border-slate-800 pt-4">
+        <div className="flex justify-end border-t border-slate-800 pt-3">
           <button
-            onClick={() => onConfirm(name, race, classId)}
-            className="px-8 py-3 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition-colors cursor-pointer"
+            onClick={() => onConfirm(name, race, classId, gender)}
+            className="min-h-[44px] px-8 py-2.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition-colors cursor-pointer whitespace-nowrap"
           >
             Enter Aethervale
           </button>

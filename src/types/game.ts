@@ -1,8 +1,14 @@
-export type ItemTier = 'Lower' | 'Higher' | 'Epic' | 'Unique' | 'Legendary';
+export type ItemTier = 'Lower' | 'Higher' | 'Epic' | 'Legendary' | 'Mythic' | 'Unique';
 
+export type Gender = 'male' | 'female';
 export type RaceId = 'human' | 'elf' | 'dwarf' | 'drakari';
 export type CombatClassId = 'warrior' | 'mage' | 'rogue' | 'healer';
 export type ProfessionId = 'blacksmith' | 'alchemist' | 'merchant';
+
+export type FactionGuildId = 'merchant' | 'hunter' | 'mercenary';
+export type GuildRank = 'Novice' | 'Bronze' | 'Silver' | 'Gold' | 'Master';
+export type MountTier = 'none' | 'draft' | 'warhorse' | 'royal_steed';
+export type WorldEventKind = 'kingdom_war' | 'race_war' | 'monster_raid' | 'abyss_raid';
 
 export type ZoneId =
   | 'solgard'
@@ -34,6 +40,7 @@ export type ZoneId =
   | 'dungeon_warren'
   | 'dungeon_crypt'
   | 'dungeon_spire'
+  | 'dragons_den'
   | 'daily_raid';
 
 export type EquipSlot = 'weapon' | 'armor' | 'ring';
@@ -165,6 +172,21 @@ export interface RecipeDef {
 }
 
 export type SocialRank = 'king' | 'queen' | 'noble' | 'guard' | 'merchant' | 'commoner' | 'swordmaster' | 'archmage';
+export type FamilyRole =
+  | 'king'
+  | 'queen'
+  | 'prince'
+  | 'princess'
+  | 'noble_lord'
+  | 'noble_lady'
+  | 'noble_heir'
+  | 'spouse'
+  | 'child'
+  | 'citizen'
+  | 'guard'
+  | 'guild_master'
+  | 'stablemaster'
+  | 'dwarven_smith';
 
 export interface NpcDialogueTopic {
   id: string;
@@ -172,6 +194,7 @@ export interface NpcDialogueTopic {
   response: string;
   minAuthority?: number;
   trustBonus?: number;
+  loveBonus?: number;
 }
 
 export interface NpcTradeOffer {
@@ -184,15 +207,21 @@ export interface NpcDef {
   id: string;
   name: string;
   title: string;
+  gender: Gender;
   race: RaceId;
   socialRank: SocialRank;
+  familyRole?: FamilyRole;
+  spouseId?: string;
+  houseId?: string;
+  widowed?: boolean;
+  isDwarvenSmith?: boolean;
   level: number;
   powerRating: number;
   requiredAuthority: number; // 1 = Open, 2 = Recognized, 3 = Renowned, 4 = Eminent, 5 = Sovereign
   zone: ZoneId;
   homeX: number;
   homeY: number;
-  role: 'merchant' | 'quest' | 'romance' | 'blacksmith' | 'alchemist' | 'guildmaster' | 'royal' | 'master' | 'innkeeper';
+  role: 'merchant' | 'quest' | 'romance' | 'blacksmith' | 'alchemist' | 'guildmaster' | 'royal' | 'master' | 'innkeeper' | 'stablemaster' | 'guard';
   occupation?: string;
   wealthGold?: number;
   backstory?: string;
@@ -202,6 +231,7 @@ export interface NpcDef {
   marriageable: boolean;
   favoriteGifts: string[];
   likedGifts: string[];
+  dislikedGifts?: string[];
   dialogueGreeting: string;
   dialogueHighTrust: string;
   dialogueMarried: string;
@@ -219,7 +249,10 @@ export interface NpcDef {
 export interface QuestDef {
   id: string;
   title: string;
-  category: 'ascension' | 'npc' | 'bounty' | 'daily_raid';
+  category: 'ascension' | 'npc' | 'bounty' | 'daily_raid' | 'guild_merchant' | 'guild_hunter' | 'guild_mercenary' | 'world_event';
+  guildId?: FactionGuildId;
+  minGuildRank?: GuildRank;
+  requiredZoneEntry?: ZoneId;
   giverNpcId?: string;
   description: string;
   objectiveType: 'kill' | 'collect' | 'craft' | 'trade_profit' | 'clear_zone';
@@ -227,6 +260,8 @@ export interface QuestDef {
   targetQty: number;
   rewardGold: number;
   rewardExp: number;
+  rewardGuildXp?: number;
+  rewardReputation?: number;
   rewardItems?: { itemId: string; qty: number }[];
   rewardTrustNpcId?: string;
   rewardTrustAmount?: number;
@@ -244,6 +279,7 @@ export interface ZoneDef {
   accentTileColor: string;
   hasWaystone: boolean;
   mapPos: { x: number; y: number }; // percentage on world map 0..100
+  hiddenUntilDiscovered?: boolean;
 }
 
 export interface HousingSlotState {
@@ -251,24 +287,59 @@ export interface HousingSlotState {
   furnitureId: string | null;
 }
 
-export interface GuildBuildingState {
-  id: 'keep' | 'barracks' | 'treasury' | 'alchemy_tower' | 'raid_portal';
+export interface FactionGuildDef {
+  id: FactionGuildId;
   name: string;
-  level: number;
-  maxLevel: number;
-  description: string;
-  bonusText: string;
+  hallZone: ZoneId;
+  joinFee: number;
+  entryLevelReq: number;
+  summary: string;
+  perksByRank: Record<GuildRank, string>;
 }
 
-export interface GuildCompanion {
-  id: string;
+export interface FactionGuildProgress {
+  joined: boolean;
+  xp: number;
+  rank: GuildRank;
+  completedContracts: number;
+}
+
+export interface MountDef {
+  tier: MountTier;
   name: string;
-  classId: CombatClassId;
-  tier: ItemTier;
-  recruited: boolean;
-  recruitCost: number;
-  missionEndsAt: number; // timestamp ms or 0
-  missionRewardGold: number;
+  speedBonus: number;
+  cost: number;
+  description: string;
+}
+
+export interface CarriageRoute {
+  from: ZoneId;
+  to: ZoneId;
+  baseCost: number;
+  travelLabel: string;
+  borderCrossing: boolean;
+}
+
+export interface WorldEventState {
+  active: boolean;
+  kind: WorldEventKind;
+  title: string;
+  description: string;
+  targetZone: ZoneId;
+  affectedKingdoms: ZoneId[];
+  rivalRace?: RaceId;
+  startedDay: number;
+  endsDay: number;
+  raidWavesRemaining: number;
+}
+
+export interface EquipmentDurabilityState {
+  weapon: number;
+  weaponMax: number;
+  armor: number;
+  armorMax: number;
+  ring: number;
+  ringMax: number;
 }
 
 export interface MarketPriceState {
@@ -282,6 +353,7 @@ export interface MarketPriceState {
 
 export interface PlayerState {
   name: string;
+  gender: Gender;
   race: RaceId;
   classId: CombatClassId;
   classTier: ItemTier;
@@ -300,6 +372,9 @@ export interface PlayerState {
     armor: string | null;
     ring: string | null;
   };
+  durability: EquipmentDurabilityState;
+  mount: MountTier;
+  mounted: boolean;
   inventory: InventoryEntry[];
   professions: {
     blacksmith: { level: number; exp: number };
@@ -318,14 +393,21 @@ export interface WorldState {
   lastMarketTick: number;
   marketPrices: MarketPriceState;
   npcTrust: Record<string, number>;
+  npcLove: Record<string, number>;
+  dailyGifts: { day: number; counts: Record<string, number> };
+  localReputation: Record<string, number>;
+  clearedGates: Record<string, boolean>;
   marriedNpcId: string | null;
   lastSpouseGiftDay: number;
   activeQuests: Record<string, { progress: number; completed: boolean; claimed: boolean }>;
   housingLevel: number; // 1 Cottage, 2 Manor, 3 Grand Estate
   housingSlots: HousingSlotState[];
-  guildLevel: number;
-  guildBuildings: GuildBuildingState[];
-  guildCompanions: GuildCompanion[];
+  factionGuilds: Record<FactionGuildId, FactionGuildProgress>;
+  worldEvent: WorldEventState | null;
+  lastEventCheckDay: number;
+  lastEventCooldownUntilDay: number;
+  discoveredDragonsDen: boolean;
+  queenStoryUnlocked?: boolean;
   lastDailyRaidDay: number;
   dailyRaidClears: number;
   enemiesSlain: number;
@@ -342,3 +424,4 @@ export interface GameSaveData {
   player: PlayerState;
   world: WorldState;
 }
+

@@ -7,6 +7,7 @@
     "start": "node start.mjs",
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
+    "build:zip": "node build-crazygames.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

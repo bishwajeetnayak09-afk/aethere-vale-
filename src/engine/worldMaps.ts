@@ -20,7 +20,18 @@ export interface ZoneStation {
   id: string;
   x: number;
   y: number;
-  kind: 'blacksmith' | 'alchemist' | 'market' | 'waystone' | 'housing_board' | 'guild_board' | 'raid_gate';
+  kind:
+    | 'blacksmith'
+    | 'alchemist'
+    | 'market'
+    | 'waystone'
+    | 'housing_board'
+    | 'guild_board'
+    | 'raid_gate'
+    | 'repair_anvil'
+    | 'carriage_post'
+    | 'faction_guild'
+    | 'weekly_dungeon';
   label: string;
 }
 
@@ -300,6 +311,22 @@ function buildCapitalMap(cfg: CapitalConfig): ZoneMapData {
     ...(cfg.extraProps || []),
   ];
 
+  const defaultBuildingStations: ZoneStation[] = [
+    { id: `${cfg.id}_fguild`, x: 18, y: 16, kind: 'faction_guild', label: 'Faction Guild Hall & Ranks' },
+    { id: `${cfg.id}_tavern_st`, x: 62, y: 24, kind: 'market', label: 'Tavern Provisions & Trade' },
+    { id: `${cfg.id}_repair_st`, x: 62, y: 36, kind: 'repair_anvil', label: cfg.id === 'ironpeak' ? 'Dwarven Master Repair Anvil' : 'Blacksmith Repair Anvil' },
+    { id: `${cfg.id}_carriage_st`, x: 34, y: 35, kind: 'carriage_post', label: 'Stables & Royal Carriage Post' },
+  ];
+  if (!cfg.stations.some((s) => s.kind === 'alchemist')) {
+    defaultBuildingStations.push({ id: `${cfg.id}_def_alch`, x: 22, y: 24, kind: 'alchemist', label: 'Apothecary Lab' });
+  }
+  if (!cfg.stations.some((s) => s.kind === 'market')) {
+    defaultBuildingStations.push({ id: `${cfg.id}_def_mkt`, x: 22, y: 36, kind: 'market', label: 'Grand Bazaar' });
+  }
+  if (!cfg.stations.some((s) => s.kind === 'blacksmith')) {
+    defaultBuildingStations.push({ id: `${cfg.id}_def_smith`, x: 58, y: 35, kind: 'blacksmith', label: 'City Forge' });
+  }
+
   return {
     id: cfg.id,
     tiles,
@@ -307,7 +334,7 @@ function buildCapitalMap(cfg: CapitalConfig): ZoneMapData {
       { x: 44, y: 14, targetZone: cfg.palaceZone, targetX: 44, targetY: 47, label: cfg.palaceLabel, color: cfg.palaceColor },
       ...cfg.portals,
     ],
-    stations: cfg.stations,
+    stations: [...cfg.stations, ...defaultBuildingStations],
     nodes: [],
     spawns: [], // ZERO monsters inside any Kingdom Capital!
     chests: [],
@@ -367,6 +394,8 @@ function buildFiefMap(cfg: FiefConfig): ZoneMapData {
     stations: [
       { id: `${cfg.id}_station`, x: 58, y: 21, kind: cfg.stationKind, label: cfg.stationLabel },
       { id: `${cfg.id}_market`, x: 34, y: 24, kind: 'market', label: 'Estate Tariff Exchange' },
+      { id: `${cfg.id}_repair`, x: 60, y: 22, kind: 'repair_anvil', label: cfg.id === 'fief_goldvein' ? 'Dwarven Smelter Repair' : 'Estate Anvil Repair' },
+      { id: `${cfg.id}_carriage`, x: 34, y: 32, kind: 'carriage_post', label: 'Noble Carriage & Stables' },
       { id: `${cfg.id}_waystone`, x: 44, y: 34, kind: 'waystone', label: 'Estate Waystone' },
     ],
     nodes: [],
@@ -497,7 +526,8 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
         { id: 'sol_smith', x: 58, y: 35, kind: 'blacksmith', label: 'Royal Forge Anvil' },
         { id: 'sol_waystone', x: 44, y: 29, kind: 'waystone', label: 'Kingdom Atlas Stone' },
         { id: 'sol_home_board', x: 67, y: 30, kind: 'housing_board', label: 'Homestead Charter' },
-        { id: 'sol_guild_board', x: 67, y: 19, kind: 'guild_board', label: 'Guild Keep Charter' },
+        { id: 'sol_guild_board', x: 67, y: 19, kind: 'guild_board', label: 'Guild Rank & War Table' },
+        { id: 'sol_weekly_gate', x: 52, y: 20, kind: 'weekly_dungeon', label: 'Weekly Dungeon Gate' },
       ],
       extraBuildings: (tiles) => {
         placeBuildingFootprint(tiles, 68, 25, 4, 3); // Homestead Door Building
@@ -850,6 +880,7 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
       nodes: [
         { id: 'fir_o1', x: 36, y: 16, itemId: 'copper_ore', kind: 'ore', label: 'Ridge Copper Vein' },
         { id: 'fir_o2', x: 64, y: 18, itemId: 'iron_ore', kind: 'ore', label: 'Pass Iron Seam' },
+        { id: 'fir_o_sil', x: 50, y: 14, itemId: 'silver_ore', kind: 'ore', label: 'Glacial Silver Seam' },
         { id: 'fir_o3', x: 68, y: 40, itemId: 'mythril_ore', kind: 'ore', label: 'Crag Mythril Seam' },
         { id: 'fir_o4', x: 18, y: 46, itemId: 'iron_ore', kind: 'ore', label: 'Western Quarry Ore' },
       ],
@@ -858,13 +889,14 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
         { templateId: 'goblin_raider', x: 35, y: 39 },
         { templateId: 'goblin_shaman', x: 28, y: 46 },
         { templateId: 'golem', x: 62, y: 16 },
+        { templateId: 'frost_troll', x: 68, y: 34 },
         { templateId: 'golem', x: 68, y: 38 },
-        { templateId: 'golem', x: 64, y: 48 },
+        { templateId: 'frost_troll', x: 64, y: 48 },
         { templateId: 'golem', x: 50, y: 20 },
         { templateId: 'goblin_raider', x: 74, y: 44 },
       ],
       chests: [
-        { id: 'chest_forest_iron1', x: 78, y: 12, tier: 'Higher', gold: 280, items: [{ itemId: 'iron_ore', qty: 5 }, { itemId: 'mythril_ore', qty: 2 }], label: 'Highland Miner Chest' },
+        { id: 'chest_forest_iron1', x: 78, y: 12, tier: 'Higher', gold: 280, items: [{ itemId: 'iron_ore', qty: 5 }, { itemId: 'silver_ore', qty: 2 }], label: 'Highland Miner Chest' },
       ],
       trees: [
         [6, 6], [6, 48], [34, 48], [79, 8], [80, 48],
@@ -885,12 +917,15 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
       nodes: [
         { id: 'fcc_h1', x: 35, y: 40, itemId: 'moonbloom', kind: 'herb', label: 'Coastal Moonbloom' },
         { id: 'fcc_h2', x: 66, y: 18, itemId: 'crimson_lotus', kind: 'herb', label: 'Tidal Crimson Lotus' },
-        { id: 'fcc_o1', x: 64, y: 38, itemId: 'mythril_ore', kind: 'ore', label: 'Sea-Cave Mythril' },
+        { id: 'fcc_o1', x: 64, y: 38, itemId: 'silver_ore', kind: 'ore', label: 'Sea-Cave Silver Seam' },
+        { id: 'fcc_o2', x: 72, y: 36, itemId: 'mythril_ore', kind: 'ore', label: 'Sea-Cave Mythril' },
       ],
       spawns: [
         { templateId: 'corsair', x: 35, y: 38 },
+        { templateId: 'sand_scorpion', x: 26, y: 40 },
         { templateId: 'corsair', x: 62, y: 18 },
         { templateId: 'corsair_gunner', x: 68, y: 21 },
+        { templateId: 'sand_scorpion', x: 61, y: 42 },
         { templateId: 'corsair', x: 63, y: 38 },
         { templateId: 'corsair_gunner', x: 69, y: 42 },
         { templateId: 'crypt_wraith', x: 64, y: 49 },
@@ -915,10 +950,12 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
         { x: 44, y: 3, targetZone: 'fief_goldvein', targetX: 80, targetY: 28, label: 'North Trail: Goldvein Barony', color: '#f59e0b' },
         { x: 83, y: 28, targetZone: 'ashen', targetX: 7, targetY: 28, label: 'East Gate: Ashen Citadel', color: '#fb7185' },
         { x: 74, y: 48, targetZone: 'dungeon_spire', targetX: 13, targetY: 47, label: 'Spire Road: Obsidian Dragon Spire', color: '#ef4444' },
+        { x: 79, y: 38, targetZone: 'dragons_den', targetX: 12, targetY: 46, label: "Hidden Cavern: Ignis-Vael's Dragon's Den", color: '#f97316' },
         { x: 74, y: 12, targetZone: 'daily_raid', targetX: 14, targetY: 47, label: 'Rift Chasm: Abyssal Daily Raid', color: '#c084fc' },
       ],
       nodes: [
         { id: 'fas_o1', x: 35, y: 17, itemId: 'obsidian_shard', kind: 'ore', label: 'Ashwood Obsidian Vein' },
+        { id: 'fas_o_gold', x: 50, y: 16, itemId: 'gold_ore', kind: 'ore', label: 'Magma Gold Vein' },
         { id: 'fas_o2', x: 64, y: 20, itemId: 'obsidian_shard', kind: 'ore', label: 'Cinder Obsidian Vein' },
         { id: 'fas_o3', x: 68, y: 40, itemId: 'astral_crystal', kind: 'ore', label: 'Rift Astral Crystal' },
         { id: 'fas_h1', x: 63, y: 38, itemId: 'soul_dew', kind: 'herb', label: 'Scorched Soul Dew' },
@@ -934,7 +971,7 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
         { templateId: 'spire_wyvern', x: 52, y: 48 },
       ],
       chests: [
-        { id: 'chest_forest_ash1', x: 80, y: 49, tier: 'Unique', gold: 520, items: [{ itemId: 'obsidian_shard', qty: 4 }, { itemId: 'titan_flask', qty: 1 }], label: 'Ashwood Legion Chest' },
+        { id: 'chest_forest_ash1', x: 80, y: 49, tier: 'Epic', gold: 520, items: [{ itemId: 'obsidian_shard', qty: 3 }, { itemId: 'gold_ore', qty: 2 }], label: 'Ashwood Legion Chest' },
       ],
       extraProps: [
         { x: 70, y: 12, kind: 'brazier', color: '#a855f7' },
@@ -989,11 +1026,14 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
         { x: 44, y: 49, targetZone: 'solgard', targetX: 69, targetY: 20, label: 'Exit to Solgard', color: '#fbbf24' },
       ],
       stations: [
-        { id: 'guild_board', x: 44, y: 21, kind: 'guild_board', label: 'Guild Castle War Table' },
+        { id: 'guild_board', x: 44, y: 21, kind: 'guild_board', label: 'Faction Guilds & Contract Board' },
         { id: 'guild_market', x: 34, y: 26, kind: 'market', label: 'Guild Material Exchange' },
         { id: 'guild_smith', x: 55, y: 26, kind: 'blacksmith', label: 'Guild Runeforge' },
+        { id: 'guild_repair', x: 55, y: 21, kind: 'repair_anvil', label: 'Guild Armory Repair' },
         { id: 'guild_alch', x: 55, y: 34, kind: 'alchemist', label: 'Guild Alchemy Lab' },
-        { id: 'guild_raid_info', x: 44, y: 13, kind: 'raid_gate', label: 'Abyssal Raid Briefing Board' },
+        { id: 'guild_carriage', x: 34, y: 34, kind: 'carriage_post', label: 'Guild Express Carriage' },
+        { id: 'guild_raid_info', x: 44, y: 13, kind: 'raid_gate', label: 'World Events & Raid Briefing' },
+        { id: 'guild_weekly', x: 49, y: 13, kind: 'weekly_dungeon', label: 'Weekly Dungeon Gate' },
         { id: 'guild_waystone', x: 44, y: 38, kind: 'waystone', label: 'Guild Atlas Stone' },
       ],
       nodes: [],
@@ -1146,6 +1186,49 @@ export function getZoneMap(zoneId: ZoneId): ZoneMapData {
       props: [
         { x: 62, y: 13, kind: 'brazier', color: '#f97316' },
         { x: 77, y: 13, kind: 'brazier', color: '#f97316' },
+      ],
+    };
+  } else if (zoneId === 'dragons_den') {
+    const tiles = createEmptyGrid('lava');
+    drawRect(tiles, 6, 38, 16, 12, 'floor');
+    drawRect(tiles, 22, 41, 14, 4, 'bridge');
+    drawRect(tiles, 34, 24, 18, 22, 'floor');
+    drawRect(tiles, 38, 18, 10, 6, 'bridge');
+    drawRect(tiles, 50, 10, 30, 32, 'floor');
+    drawRect(tiles, 56, 14, 18, 20, 'carpet');
+
+    map = {
+      id: 'dragons_den',
+      tiles,
+      portals: [
+        { x: 10, y: 46, targetZone: 'forest_ashen_wastes', targetX: 77, targetY: 36, label: 'Exit Cavern to Ashwood', color: '#f97316' },
+      ],
+      stations: [],
+      nodes: [
+        { id: 'dd_g1', x: 36, y: 26, itemId: 'gold_ore', kind: 'ore', label: 'Wyrmhoard Gold Vein' },
+        { id: 'dd_g2', x: 52, y: 38, itemId: 'gold_ore', kind: 'ore', label: 'Deep Gold Seam' },
+        { id: 'dd_ac1', x: 76, y: 14, itemId: 'astral_crystal', kind: 'ore', label: 'Ignis Astral Crystal' },
+      ],
+      spawns: [
+        { templateId: 'drake', x: 40, y: 34 },
+        { templateId: 'spire_wyvern', x: 46, y: 30 },
+        { templateId: 'spire_wyvern', x: 56, y: 28 },
+        { templateId: 'drake', x: 74, y: 28 },
+        { templateId: 'dragon_den_lord', x: 65, y: 20 },
+      ],
+      chests: [
+        { id: 'chest_dragons_den_hoard', x: 65, y: 12, tier: 'Mythic', gold: 2400, items: [{ itemId: 'wyrm_ember_core', qty: 1 }, { itemId: 'gold_ore', qty: 5 }], label: 'Ignis-Vael Apex Hoard' },
+      ],
+      traps: [
+        { x: 43, y: 32, kind: 'flame', period: 2.5, phase: 0 },
+        { x: 58, y: 24, kind: 'flame', period: 2.3, phase: 0.7 },
+        { x: 72, y: 24, kind: 'flame', period: 2.3, phase: 1.4 },
+      ],
+      props: [
+        { x: 56, y: 14, kind: 'brazier', color: '#f97316' },
+        { x: 73, y: 14, kind: 'brazier', color: '#f97316' },
+        { x: 56, y: 32, kind: 'brazier', color: '#ef4444' },
+        { x: 73, y: 32, kind: 'brazier', color: '#ef4444' },
       ],
     };
   } else {

@@ -3,48 +3,71 @@ import { soundEngine } from './audio/soundEngine';
 import { CharacterCreator } from './components/CharacterCreator';
 import { ActiveModalType, GameHUD } from './components/GameHUD';
 import { ClassSkillModal } from './components/Modals/ClassSkillModal';
+import { GuardGateModal } from './components/Modals/GuardGateModal';
 import { HousingGuildModal } from './components/Modals/HousingGuildModal';
 import { InventoryModal } from './components/Modals/InventoryModal';
 import { ModalShell } from './components/Modals/ModalShell';
 import { NpcDialogueModal } from './components/Modals/NpcDialogueModal';
 import { ProfessionModal } from './components/Modals/ProfessionModal';
 import { QuestRaidModal } from './components/Modals/QuestRaidModal';
+import { WeeklyDungeonModal } from './components/Modals/WeeklyDungeonModal';
 import { WorldMapModal } from './components/Modals/WorldMapModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
 import {
+  CARRIAGE_ROUTES,
   CLASSES,
   expForLevel,
+  FACTION_GUILDS,
   FIEF_PROVINCES,
   ITEMS,
+  MOUNT_DEFS,
   NPCS,
   QUESTS,
   RECIPES,
   ZONES,
 } from './data/worldData';
 import { GameCanvas, GameEngineHandle, HudSnapshot } from './engine/GameCanvas';
-import { getZoneMap, MAP_COLS, MAP_ROWS, TILE_SIZE } from './engine/worldMaps';
+import { getZoneMap, MAP_COLS, MAP_ROWS, TILE_SIZE, ZoneStation } from './engine/worldMaps';
 import {
   CombatClassId,
   EquipSlot,
+  FactionGuildId,
   GameSaveData,
-  GuildBuildingState,
+  Gender,
+  MountTier,
   PlayerState,
   RaceId,
   WorldState,
   ZoneId,
 } from './types/game';
 import {
+  addFactionGuildXp,
   addItemToInventory,
+  applyNpcGift,
   canAscendClass,
   createNewGameState,
   generateInitialMarketPrices,
+  getCarriageQuote,
   getDerivedStats,
   getItemCount,
   getItemMarketPrice,
+  getMaxDurabilityForTier,
+  getRepairInfo,
+  isBuildingLockedByRaid,
+  isOppositeSexRomanceEligible,
+  normalizeLoadedSaveData,
   removeItemFromInventory,
 } from './utils/rpgLogic';
+import {
+  cgGameplayStart,
+  cgGameplayStop,
+  cgHappytime,
+  cgRequestMidgameAd,
+  cgRequestRewardedAd,
+  initCrazyGamesSDK,
+} from './sdk/crazygames';
 import { loadGameAsync, loadGameSync, saveGameSync } from './utils/storage';
 
 type ScreenMode = 'TITLE' | 'CHAR_CREATE' | 'PLAYING';
@@ -57,10 +80,16 @@ interface ToastMsg {
 
 export default function App() {
   const [screen, setScreen] = useState<ScreenMode>('TITLE');
-  const [existingSave, setExistingSave] = useState<GameSaveData | null>(() => loadGameSync());
+  const [existingSave, setExistingSave] = useState<GameSaveData | null>(() => {
+    const raw = loadGameSync();
+    return raw ? normalizeLoadedSaveData(raw) : null;
+  });
   const [muted, setMuted] = useState(false);
+  const [sdkMuted, setSdkMuted] = useState(false);
+  const [adPlaying, setAdPlaying] = useState(false);
+  const [crazyGamesReady, setCrazyGamesReady] = useState(false);
 
-  const initialData = existingSave || createNewGameState('Aelric', 'human', 'warrior');
+  const initialData = existingSave || createNewGameState('Aelric', 'human', 'warrior', 'male');
   const playerRef = useRef<PlayerState>(initialData.player);
   const worldRef = useRef<WorldState>(initialData.world);
   const engineRef = useRef<GameEngineHandle | null>(null);
@@ -69,9 +98,15 @@ export default function App() {
   const forceUiRefresh = useCallback(() => setUiTick((t) => t + 1), []);
 
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
-  const [professionTab, setProfessionTab] = useState<'blacksmith' | 'alchemist' | 'merchant'>('blacksmith');
-  const [housingTab, setHousingTab] = useState<'housing' | 'guild'>('housing');
+  const [professionTab, setProfessionTab] = useState<'blacksmith' | 'alchemist' | 'merchant' | 'repairs'>('blacksmith');
+  const [housingTab, setHousingTab] = useState<'housing' | 'guild' | 'stables'>('housing');
   const [activeNpcId, setActiveNpcId] = useState<string | null>(null);
+  const [guardGateTarget, setGuardGateTarget] = useState<{
+    targetZone: ZoneId;
+    targetX: number;
+    targetY: number;
+    label: string;
+  } | null>(null);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -97,13 +132,33 @@ export default function App() {
     dayNumber: initialData.world.dayNumber,
     playerDead: false,
     objectiveHint: 'Hunt monsters (0/4) — Space Attack · Shift Dodge',
+    mounted: initialData.player.mounted,
+    mountType: initialData.player.mount,
+    minDurabilityPct: 100,
+    worldEvent: initialData.world.worldEvent,
   }));
 
   useEffect(() => {
-    loadGameAsync().then((loaded) => {
-      if (loaded) setExistingSave(loaded);
+    initCrazyGamesSDK((settings) => {
+      setSdkMuted(settings.muteAudio);
+    }).then((res) => {
+      setCrazyGamesReady(res.available);
+      if (res.muteAudio) setSdkMuted(true);
+      loadGameAsync().then((loaded) => {
+        if (loaded) {
+          const norm = normalizeLoadedSaveData(loaded);
+          if (norm) {
+            setExistingSave((prev) => (!prev || (norm.savedAt || 0) > (prev.savedAt || 0) ? norm : prev));
+          }
+        }
+      });
     });
   }, []);
+
+  const effectiveMuted = muted || sdkMuted || adPlaying;
+  useEffect(() => {
+    soundEngine.muted = effectiveMuted;
+  }, [effectiveMuted]);
 
   const pushToast = useCallback((text: string, tone: ToastMsg['tone'] = 'info') => {
     const id = Date.now() + Math.random();
@@ -115,7 +170,7 @@ export default function App() {
 
   const persistNow = useCallback(() => {
     const data: GameSaveData = {
-      version: 2,
+      version: 3,
       savedAt: Date.now(),
       player: playerRef.current,
       world: worldRef.current,
@@ -142,30 +197,42 @@ export default function App() {
       const k = e.key.toLowerCase();
 
       if (k === 'escape') {
-        if (activeNpcId) setActiveNpcId(null);
+        if (guardGateTarget) setGuardGateTarget(null);
+        else if (activeNpcId) setActiveNpcId(null);
         else if (activeModal) setActiveModal(null);
         else setActiveModal('pause');
         return;
       }
-      if (activeNpcId) return;
+      if (activeNpcId || guardGateTarget) return;
 
       if (k === 'i') setActiveModal((m) => (m === 'inventory' ? null : 'inventory'));
       else if (k === 'k') setActiveModal((m) => (m === 'skills' ? null : 'skills'));
-      else if (k === 'c') setActiveModal((m) => (m === 'professions' ? null : 'professions'));
-      else if (k === 'h') setActiveModal((m) => (m === 'housing_guild' ? null : 'housing_guild'));
-      else if (k === 'm') setActiveModal((m) => (m === 'map' ? null : 'map'));
+      else if (k === 'c') {
+        setProfessionTab('blacksmith');
+        setActiveModal((m) => (m === 'professions' ? null : 'professions'));
+      } else if (k === 'h') {
+        setHousingTab('housing');
+        setActiveModal((m) => (m === 'housing_guild' ? null : 'housing_guild'));
+      } else if (k === 'm') setActiveModal((m) => (m === 'map' ? null : 'map'));
       else if (k === 'q') setActiveModal((m) => (m === 'quests' ? null : 'quests'));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [screen, activeModal, activeNpcId]);
+  }, [screen, activeModal, activeNpcId, guardGateTarget]);
 
   const toggleMute = () => {
-    soundEngine.muted = !muted;
-    setMuted(!muted);
+    if (sdkMuted) {
+      pushToast('Audio muted by CrazyGames platform settings.', 'info');
+      return;
+    }
+    setMuted((m) => !m);
   };
 
-  const normalizeLoadedData = (p: PlayerState, w: WorldState, saveVersion = 1): { player: PlayerState; world: WorldState } => {
+  const normalizeLoadedData = (rawP: PlayerState, rawW: WorldState, saveVersion = 1): { player: PlayerState; world: WorldState } => {
+    const normalized = normalizeLoadedSaveData({ version: saveVersion, savedAt: Date.now(), player: rawP, world: rawW })!;
+    const p = normalized.player;
+    const w = normalized.world;
+
     const defaultMarket = generateInitialMarketPrices();
     const mergedMarket: typeof defaultMarket = { ...defaultMarket };
     Object.keys(w.marketPrices || {}).forEach((zKey) => {
@@ -190,8 +257,7 @@ export default function App() {
     const tile = col >= 0 && col < MAP_COLS && row >= 0 && row < MAP_ROWS ? zMap.tiles[row][col] : 'wall';
     const isBlocked = tile === 'wall' || tile === 'water' || tile === 'lava' || tile === 'tree';
 
-    if (saveVersion < 2 || isBlocked) {
-      // Relocate cleanly to a guaranteed open arrival tile in the saved zone (or Solgard plaza)
+    if (saveVersion < 3 || isBlocked) {
       const zoneDef = ZONES[safeZone];
       if (zoneDef.type === 'forest') {
         safeX = 18 * TILE_SIZE + 16;
@@ -234,17 +300,19 @@ export default function App() {
     worldRef.current = norm.world;
     setActiveModal(null);
     setActiveNpcId(null);
+    setGuardGateTarget(null);
     setScreen('PLAYING');
     forceUiRefresh();
   };
 
-  const handleStartNewHero = (name: string, race: RaceId, classId: CombatClassId) => {
-    const fresh = createNewGameState(name, race, classId);
+  const handleStartNewHero = (name: string, race: RaceId, classId: CombatClassId, gender: Gender = 'male') => {
+    const fresh = createNewGameState(name, race, classId, gender);
     playerRef.current = fresh.player;
     worldRef.current = fresh.world;
     persistNow();
     setActiveModal(null);
     setActiveNpcId(null);
+    setGuardGateTarget(null);
     setScreen('PLAYING');
     pushToast(`Welcome to ${ZONES[fresh.player.zone].name}, ${fresh.player.name}!`, 'gold');
     forceUiRefresh();
@@ -252,7 +320,7 @@ export default function App() {
 
   const handleImportSave = (data: GameSaveData) => {
     const norm = normalizeLoadedData(data.player, data.world, data.version || 1);
-    const updated: GameSaveData = { ...data, version: 2, player: norm.player, world: norm.world };
+    const updated: GameSaveData = { ...data, version: 3, player: norm.player, world: norm.world };
     saveGameSync(updated);
     setExistingSave(updated);
     playerRef.current = updated.player;
@@ -265,7 +333,7 @@ export default function App() {
   const handleExportSave = () => {
     persistNow();
     const data: GameSaveData = {
-      version: 2,
+      version: 3,
       savedAt: Date.now(),
       player: playerRef.current,
       world: worldRef.current,
@@ -307,6 +375,18 @@ export default function App() {
       p.inventory = addItemToInventory(p.inventory, prev, 1);
     }
     p.equipment[item.slot] = itemId;
+    const newMax = getMaxDurabilityForTier(item.tier);
+    if (item.slot === 'weapon') {
+      p.durability.weapon = newMax;
+      p.durability.weaponMax = newMax;
+    } else if (item.slot === 'armor') {
+      p.durability.armor = newMax;
+      p.durability.armorMax = newMax;
+    } else if (item.slot === 'ring') {
+      p.durability.ring = newMax;
+      p.durability.ringMax = newMax;
+    }
+
     soundEngine.playCraft();
     const st = getDerivedStats(p, worldRef.current);
     p.maxHp = st.maxHp;
@@ -449,6 +529,62 @@ export default function App() {
     forceUiRefresh();
   };
 
+  const handleRepairEquipment = (isDwarvenSmith: boolean) => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    const info = getRepairInfo(p, w, isDwarvenSmith);
+    if (info.restrictedByWar) {
+      pushToast('Ironpeak Embargo: Dwarven Forge closed to outsiders during Race War!', 'danger');
+      return;
+    }
+    if (info.missingPoints <= 0) {
+      pushToast('Equipped gear is already in pristine condition.', 'info');
+      return;
+    }
+    if (p.gold < info.totalCost) {
+      pushToast(`Need ${info.totalCost} Gold for repairs!`, 'danger');
+      return;
+    }
+    p.gold -= info.totalCost;
+    const d = p.durability;
+    const repairSlot = (slot: EquipSlot, cur: number, curMax: number) => {
+      const id = p.equipment[slot];
+      if (!id || !ITEMS[id]) return { next: cur, max: curMax };
+      const trueMax = getMaxDurabilityForTier(ITEMS[id].tier);
+      if (isDwarvenSmith) {
+        return { next: trueMax, max: trueMax };
+      }
+      const isHighTier = ITEMS[id].tier === 'Unique' || ITEMS[id].tier === 'Legendary' || ITEMS[id].tier === 'Mythic';
+      const nextMax = isHighTier ? Math.max(Math.round(trueMax * 0.72), curMax - 6) : Math.min(trueMax, curMax);
+      return { next: Math.min(trueMax, Math.max(cur, nextMax)), max: nextMax };
+    };
+
+    const wRes = repairSlot('weapon', d.weapon, d.weaponMax);
+    const aRes = repairSlot('armor', d.armor, d.armorMax);
+    const rRes = repairSlot('ring', d.ring, d.ringMax);
+    p.durability = {
+      weapon: wRes.next,
+      weaponMax: wRes.max,
+      armor: aRes.next,
+      armorMax: aRes.max,
+      ring: rRes.next,
+      ringMax: rRes.max,
+    };
+
+    const st = getDerivedStats(p, w);
+    p.maxHp = st.maxHp;
+    p.maxMp = st.maxMp;
+    soundEngine.playCraft();
+    pushToast(
+      isDwarvenSmith
+        ? `Dwarven Forge restored all gear to 100% Max Durability! (-${info.totalCost} G)`
+        : `Equipment repaired (-${info.totalCost} G). ${info.hasHighTierRisk ? 'High-tier gear suffered minor max durability wear.' : ''}`,
+      isDwarvenSmith ? 'legend' : 'gold'
+    );
+    persistNow();
+    forceUiRefresh();
+  };
+
   const handleAscendClass = () => {
     const p = playerRef.current;
     const w = worldRef.current;
@@ -467,6 +603,7 @@ export default function App() {
     p.mp = st.maxMp;
 
     soundEngine.playAscend();
+    cgHappytime();
     pushToast(`ASCENDED! You are now ${p.classTier} · ${check.nextTierInfo.title}!`, 'legend');
     persistNow();
     forceUiRefresh();
@@ -529,68 +666,97 @@ export default function App() {
     forceUiRefresh();
   };
 
-  const handleUpgradeGuildBuilding = (buildingId: GuildBuildingState['id']) => {
+  const handleJoinGuild = (guildId: FactionGuildId) => {
     const p = playerRef.current;
     const w = worldRef.current;
-    const b = w.guildBuildings.find((x) => x.id === buildingId);
-    if (!b || b.level >= b.maxLevel) return;
-    const cost = b.level * 320;
-    if (p.gold < cost) return;
-    p.gold -= cost;
-    b.level += 1;
+    const gDef = FACTION_GUILDS[guildId];
+    if (!gDef || w.factionGuilds[guildId]?.joined) return;
+    if (p.gold < gDef.joinFee) {
+      pushToast(`Need ${gDef.joinFee} Gold to register with ${gDef.name}!`, 'danger');
+      return;
+    }
+    p.gold -= gDef.joinFee;
+    w.factionGuilds = {
+      ...w.factionGuilds,
+      [guildId]: { joined: true, xp: 0, rank: 'Novice', completedContracts: 0 },
+    };
     soundEngine.playAscend();
-    pushToast(`${b.name} upgraded to Lv ${b.level}!`, 'gold');
+    pushToast(`Registered in ${gDef.name} as Novice!`, 'gold');
     persistNow();
     forceUiRefresh();
   };
 
-  const handleRecruitCompanion = (compId: string) => {
+  const handleBuyMount = (tier: Exclude<MountTier, 'none'>) => {
+    const p = playerRef.current;
+    const m = MOUNT_DEFS[tier];
+    if (!m || p.gold < m.cost) {
+      pushToast(`Need ${m?.cost || 0} Gold to purchase ${m?.name}!`, 'danger');
+      return;
+    }
+    p.gold -= m.cost;
+    p.mount = tier;
+    const zt = ZONES[p.zone]?.type;
+    p.mounted = zt !== 'dungeon' && zt !== 'raid' && zt !== 'palace';
+    soundEngine.playAscend();
+    pushToast(`Purchased ${m.name} (+${Math.round(m.speedBonus * 100)}% Overland Speed)!`, 'gold');
+    persistNow();
+    forceUiRefresh();
+  };
+
+  const handleToggleMount = () => {
+    const p = playerRef.current;
+    if (p.mount === 'none') {
+      pushToast('Visit Stables & Carriages to purchase a Horse first!', 'info');
+      return;
+    }
+    const zt = ZONES[p.zone]?.type;
+    if (!p.mounted && (zt === 'dungeon' || zt === 'raid' || zt === 'palace')) {
+      pushToast('Mounts cannot be ridden inside Dungeons or Royal Palaces.', 'danger');
+      return;
+    }
+    p.mounted = !p.mounted;
+    soundEngine.playCraft();
+    pushToast(p.mounted ? `Mounted ${MOUNT_DEFS[p.mount].name}` : 'Dismounted', 'info');
+    persistNow();
+    forceUiRefresh();
+  };
+
+  const handleBoardCarriage = (routeId: string) => {
     const p = playerRef.current;
     const w = worldRef.current;
-    const comp = w.guildCompanions.find((c) => c.id === compId);
-    if (!comp || comp.recruited || p.gold < comp.recruitCost) return;
-    p.gold -= comp.recruitCost;
-    comp.recruited = true;
-    soundEngine.playLevelUp();
-    pushToast(`Recruited ${comp.name} to your Guild!`, 'gold');
-    persistNow();
-    forceUiRefresh();
-  };
-
-  const handleDispatchCompanion = (compId: string) => {
-    const comp = worldRef.current.guildCompanions.find((c) => c.id === compId);
-    if (!comp || !comp.recruited || comp.missionEndsAt > 0) return;
-    comp.missionEndsAt = Date.now() + 30000;
-    soundEngine.playCast();
-    persistNow();
-    forceUiRefresh();
-  };
-
-  const handleClaimCompanion = (compId: string) => {
-    const p = playerRef.current;
-    const comp = worldRef.current.guildCompanions.find((c) => c.id === compId);
-    if (!comp || comp.missionEndsAt === 0 || Date.now() < comp.missionEndsAt) return;
-    comp.missionEndsAt = 0;
-    p.gold += comp.missionRewardGold;
-    p.inventory = addItemToInventory(p.inventory, 'mythril_ore', 1);
+    const route = CARRIAGE_ROUTES.find((r) => `${r.from}->${r.to}` === routeId);
+    if (!route || p.zone !== route.from) return;
+    const quote = getCarriageQuote(route, w);
+    if (quote.disrupted) {
+      pushToast('Route suspended due to active Kingdom War!', 'danger');
+      return;
+    }
+    if (p.gold < quote.cost) {
+      pushToast(`Need ${quote.cost} Gold for Carriage fare!`, 'danger');
+      return;
+    }
+    p.gold -= quote.cost;
+    setActiveModal(null);
+    engineRef.current?.teleportToZone(route.to);
     soundEngine.playCoin();
-    pushToast(`${comp.name} returned with +${comp.missionRewardGold} G & Mythril Ore!`, 'gold');
+    pushToast(`Carriage arrived at ${ZONES[route.to].name} (-${quote.cost} G)`, 'gold');
     persistNow();
     forceUiRefresh();
   };
 
-  const handleGiveGift = (npcId: string, itemId: string) => {
-    const p = playerRef.current;
-    const w = worldRef.current;
-    const npc = NPCS[npcId];
-    if (!npc || getItemCount(p.inventory, itemId) <= 0) return;
-    p.inventory = removeItemFromInventory(p.inventory, itemId, 1);
-    const gain = npc.favoriteGifts.includes(itemId) ? 20 : 12;
-    w.npcTrust[npcId] = Math.min(100, (w.npcTrust[npcId] || 0) + gain);
-    soundEngine.playHeal();
-    pushToast(`${npc.name} Trust +${gain} (${w.npcTrust[npcId]}/100)`, 'gold');
-    persistNow();
-    forceUiRefresh();
+  const handleGiveGift = (npcId: string, itemId: string): string => {
+    const res = applyNpcGift(playerRef.current, worldRef.current, npcId, itemId);
+    if (res.success) {
+      playerRef.current = res.nextPlayer;
+      worldRef.current = res.nextWorld;
+      soundEngine.playHeal();
+      pushToast(res.message, 'gold');
+      persistNow();
+      forceUiRefresh();
+    } else {
+      pushToast(res.message, 'danger');
+    }
+    return res.message;
   };
 
   const handleProposeMarriage = (npcId: string) => {
@@ -598,19 +764,33 @@ export default function App() {
     const w = worldRef.current;
     const npc = NPCS[npcId];
     if (!npc || !npc.marriageable || w.marriedNpcId) return;
-    if ((w.npcTrust[npcId] || 0) < 80) return;
+    if (!isOppositeSexRomanceEligible(p, npc)) {
+      pushToast(`${npc.name} is not an opposite-sex romance partner.`, 'danger');
+      return;
+    }
+    if (npcId === 'queen_isolde' && !w.queenStoryUnlocked && !w.activeQuests['royal_queen_widow_trial']?.claimed) {
+      pushToast("Complete Queen Isolde's Royal Favor questline first!", 'danger');
+      return;
+    }
+    if ((w.npcLove?.[npcId] || 0) <= 80) {
+      pushToast(`Love Bar must exceed 80% before proposing! (Currently ${w.npcLove?.[npcId] || 0}%)`, 'danger');
+      return;
+    }
     if (getItemCount(p.inventory, 'gift_ring_eternity') <= 0) return;
 
     p.inventory = removeItemFromInventory(p.inventory, 'gift_ring_eternity', 1);
     w.marriedNpcId = npcId;
     w.npcTrust[npcId] = 100;
+    w.npcLove = { ...(w.npcLove || {}), [npcId]: 100 };
     soundEngine.playMarriage();
-    pushToast(`MARRIED! ${npc.name} has moved into your Solgard Homestead!`, 'legend');
+    cgHappytime();
+    pushToast(`MARRIED! ${npc.name} is now your wedded spouse!`, 'legend');
     persistNow();
     forceUiRefresh();
   };
 
-  const handleTalkTopic = (npcId: string, topicKey: string, trustBonus: number) => {
+  const handleTalkTopic = (npcId: string, topicKey: string, trustBonus: number, loveBonus = 0) => {
+    const p = playerRef.current;
     const w = worldRef.current;
     const npc = NPCS[npcId];
     if (!npc) return;
@@ -619,8 +799,18 @@ export default function App() {
     w.discussedTopics = [...list, topicKey];
     if (trustBonus > 0) {
       w.npcTrust[npcId] = Math.min(100, (w.npcTrust[npcId] || 0) + trustBonus);
+    }
+    let loveGain = 0;
+    if (loveBonus > 0 && isOppositeSexRomanceEligible(p, npc)) {
+      loveGain = loveBonus;
+      w.npcLove = { ...(w.npcLove || {}), [npcId]: Math.min(100, (w.npcLove?.[npcId] || 0) + loveBonus) };
+    }
+    if (trustBonus > 0 || loveGain > 0) {
       soundEngine.playHeal();
-      pushToast(`${npc.name} appreciated your insight (+${trustBonus} Trust)`, 'gold');
+      pushToast(
+        `${npc.name} appreciated your insight (+${trustBonus} Trust${loveGain > 0 ? `, +${loveGain}% Love` : ''})`,
+        'gold'
+      );
     }
     persistNow();
     forceUiRefresh();
@@ -681,18 +871,21 @@ export default function App() {
       }
       if (w.marriedNpcId && w.lastSpouseGiftDay < w.dayNumber) {
         w.lastSpouseGiftDay = w.dayNumber;
+        const sp = NPCS[w.marriedNpcId];
         if (w.marriedNpcId === 'lyra') p.inventory = addItemToInventory(p.inventory, 'greater_hp_pot', 1);
-        if (w.marriedNpcId === 'seraphina') p.gold += 80;
+        else if (w.marriedNpcId === 'seraphina') p.gold += 80;
+        else if (sp?.socialRank === 'noble') p.gold += 140;
+        else if (sp?.socialRank === 'queen' || sp?.socialRank === 'king') p.gold += 250;
       }
     }
-    w.worldTimeSeconds = 360; // 06:00 AM Dawn
+    w.worldTimeSeconds = 360;
     const st = getDerivedStats(p, w);
     p.maxHp = st.maxHp;
     p.maxMp = st.maxMp;
     p.hp = st.maxHp;
     p.mp = st.maxMp;
     soundEngine.playHeal();
-    pushToast(`Slept peacefully until Dawn (Day ${w.dayNumber}, 06:00 AM)!`, 'gold');
+    pushToast(`Slept peacefully until Morning (Day ${w.dayNumber}, 06:00 AM)!`, 'gold');
     persistNow();
     forceUiRefresh();
   };
@@ -713,9 +906,13 @@ export default function App() {
     p.gold -= cost;
     fiefMap[fiefId] = curTier + 1;
     w.npcTrust[npcId] = Math.min(100, (w.npcTrust[npcId] || 0) + 15);
+    w.localReputation = {
+      ...w.localReputation,
+      [fiefId]: Math.min(100, (w.localReputation?.[fiefId] || 0) + 18),
+    };
     grantPlayerExp(curTier * 160);
     soundEngine.playAscend();
-    pushToast(`${fief.tierNames[curTier]} constructed! (+15 Noble Trust)`, 'legend');
+    pushToast(`${fief.tierNames[curTier]} constructed! (+15 Noble Trust, +18 Rep)`, 'legend');
     persistNow();
     forceUiRefresh();
   };
@@ -735,14 +932,40 @@ export default function App() {
     });
     if (q.rewardTrustNpcId && q.rewardTrustAmount) {
       w.npcTrust[q.rewardTrustNpcId] = Math.min(100, (w.npcTrust[q.rewardTrustNpcId] || 0) + q.rewardTrustAmount);
+      const tNpc = NPCS[q.rewardTrustNpcId];
+      if (tNpc && isOppositeSexRomanceEligible(p, tNpc)) {
+        w.npcLove = { ...(w.npcLove || {}), [tNpc.id]: Math.min(100, (w.npcLove?.[tNpc.id] || 0) + 14) };
+      }
+    }
+    if (questId === 'royal_queen_widow_trial') {
+      w.queenStoryUnlocked = true;
+      pushToast('Royal Favor Earned! Queen Isolde now trusts you deeply.', 'legend');
+    }
+    if (q.guildId && w.factionGuilds?.[q.guildId]?.joined) {
+      const prevRank = w.factionGuilds[q.guildId].rank;
+      worldRef.current = addFactionGuildXp(w, q.guildId, q.rewardGuildXp || 45);
+      const nextRank = worldRef.current.factionGuilds[q.guildId].rank;
+      if (nextRank !== prevRank) {
+        pushToast(`GUILD PROMOTION! ${FACTION_GUILDS[q.guildId].name} Rank: ${nextRank}!`, 'legend');
+      }
     }
     soundEngine.playAscend();
+    if (q.category === 'ascension' || q.category === 'daily_raid' || q.category === 'world_event' || questId === 'royal_queen_widow_trial') {
+      cgHappytime();
+    }
     pushToast(`Quest Claimed: ${q.title} (+${q.rewardGold} G)`, 'gold');
     persistNow();
     forceUiRefresh();
   };
 
-  const handleOpenStation = (kind: 'blacksmith' | 'alchemist' | 'market' | 'waystone' | 'housing_board' | 'guild_board' | 'raid_gate') => {
+  const handleOpenStation = (kind: ZoneStation['kind']) => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    if (kind !== 'waystone' && kind !== 'raid_gate' && kind !== 'weekly_dungeon' && isBuildingLockedByRaid(w, p.zone)) {
+      pushToast('Town buildings are barricaded during the Monster Raid! Repel all raid waves first!', 'danger');
+      return;
+    }
+
     if (kind === 'blacksmith') {
       setProfessionTab('blacksmith');
       setActiveModal('professions');
@@ -752,23 +975,80 @@ export default function App() {
     } else if (kind === 'market') {
       setProfessionTab('merchant');
       setActiveModal('professions');
+    } else if (kind === 'repair_anvil') {
+      setProfessionTab('repairs');
+      setActiveModal('repairs');
     } else if (kind === 'waystone') {
       setActiveModal('map');
     } else if (kind === 'housing_board') {
       setHousingTab('housing');
       setActiveModal('housing_guild');
-    } else if (kind === 'guild_board') {
+    } else if (kind === 'guild_board' || kind === 'faction_guild') {
       setHousingTab('guild');
       setActiveModal('housing_guild');
+    } else if (kind === 'carriage_post') {
+      setHousingTab('stables');
+      setActiveModal('stables');
     } else if (kind === 'raid_gate') {
       setActiveModal('quests');
+    } else if (kind === 'weekly_dungeon') {
+      setActiveModal('weekly_dungeon');
     }
+  };
+
+  const handleGuardPersuade = (targetZone: ZoneId, chancePct: number) => {
+    const w = worldRef.current;
+    const pass = Math.random() * 100 < chancePct;
+    if (pass) {
+      w.clearedGates = { ...(w.clearedGates || {}), [targetZone]: true };
+      soundEngine.playHeal();
+      pushToast(`Guards convinced! Entry granted to ${ZONES[targetZone].name}.`, 'gold');
+      const gate = guardGateTarget;
+      setGuardGateTarget(null);
+      if (gate) engineRef.current?.teleportToZone(targetZone, gate.targetX, gate.targetY);
+    } else {
+      const kKey = targetZone
+        .replace('palace_', '')
+        .replace('fief_montfort', 'solgard')
+        .replace('fief_starbough', 'verdant')
+        .replace('fief_goldvein', 'ironpeak')
+        .replace('fief_devries', 'aurelia')
+        .replace('fief_valerius', 'ashen');
+      w.localReputation = {
+        ...w.localReputation,
+        [targetZone]: Math.max(0, (w.localReputation?.[targetZone] || 0) - 8),
+        [kKey]: Math.max(0, (w.localReputation?.[kKey] || 0) - 8),
+      };
+      soundEngine.playHit();
+      pushToast('Persuasion failed! Guards lowered your Local Reputation (-8).', 'danger');
+      setGuardGateTarget(null);
+    }
+    persistNow();
+    forceUiRefresh();
+  };
+
+  const handleGuardBribe = (targetZone: ZoneId, cost: number) => {
+    const p = playerRef.current;
+    const w = worldRef.current;
+    if (p.gold < cost) {
+      pushToast(`Need ${cost} Gold to bribe the watch!`, 'danger');
+      return;
+    }
+    p.gold -= cost;
+    w.clearedGates = { ...(w.clearedGates || {}), [targetZone]: true };
+    soundEngine.playCoin();
+    pushToast(`Bribe accepted (-${cost} G). Gate cleared.`, 'gold');
+    const gate = guardGateTarget;
+    setGuardGateTarget(null);
+    if (gate) engineRef.current?.teleportToZone(targetZone, gate.targetX, gate.targetY);
+    persistNow();
+    forceUiRefresh();
   };
 
   const handleSetTrackedZone = (zoneId: ZoneId | null) => {
     worldRef.current.trackedZoneId = zoneId;
     if (zoneId && ZONES[zoneId]) {
-      pushToast(`Overland Compass set → ${ZONES[zoneId].name}`, 'info');
+      pushToast(`Overland Compass set -> ${ZONES[zoneId].name}`, 'info');
     } else {
       pushToast('Overland Compass cleared', 'info');
     }
@@ -776,16 +1056,57 @@ export default function App() {
     forceUiRefresh();
   };
 
-  const isPaused = !!activeModal || !!activeNpcId;
+  const handleRespawnWithAd = () => {
+    cgRequestMidgameAd({
+      onStart: () => setAdPlaying(true),
+      onFinish: () => {
+        setAdPlaying(false);
+        engineRef.current?.respawnPlayer(false);
+      },
+    });
+  };
+
+  const handleRewardedRevive = () => {
+    let rewardedSuccess = false;
+    cgRequestRewardedAd({
+      onStart: () => setAdPlaying(true),
+      onReward: () => {
+        rewardedSuccess = true;
+        playerRef.current.gold += 150;
+        engineRef.current?.respawnPlayer(true);
+        soundEngine.playAscend();
+        pushToast('Second Wind! Revived on the spot with +150 Gold!', 'legend');
+        persistNow();
+        forceUiRefresh();
+      },
+      onFinish: (rewarded) => {
+        setAdPlaying(false);
+        if (!rewarded && !rewardedSuccess) {
+          pushToast('Ad unavailable — reviving in Solgard.', 'info');
+          engineRef.current?.respawnPlayer(false);
+        }
+      },
+    });
+  };
+
+  const isPaused = !!activeModal || !!activeNpcId || !!guardGateTarget || adPlaying;
+
+  useEffect(() => {
+    if (screen === 'PLAYING' && !isPaused && !hud.playerDead) {
+      cgGameplayStart();
+    } else {
+      cgGameplayStop();
+    }
+  }, [screen, isPaused, hud.playerDead]);
 
   if (screen === 'TITLE') {
     return (
       <TitleScreen
         existingSave={existingSave}
-        muted={muted}
+        muted={effectiveMuted}
         onToggleMute={toggleMute}
         onContinue={handleContinue}
-        onQuickPlay={(race, classId) => handleStartNewHero('Aelric', race, classId)}
+        onQuickPlay={(race, classId) => handleStartNewHero('Aelric', race, classId, 'male')}
         onNewGame={() => setScreen('CHAR_CREATE')}
         onImportSave={handleImportSave}
       />
@@ -804,7 +1125,7 @@ export default function App() {
   const marriedNpcName = worldRef.current.marriedNpcId ? NPCS[worldRef.current.marriedNpcId]?.name || null : null;
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#090d14]">
+    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#090d14]">
       <GameCanvas
         playerRef={playerRef}
         worldRef={worldRef}
@@ -816,6 +1137,7 @@ export default function App() {
         }}
         onOpenNpc={(npcId) => setActiveNpcId(npcId)}
         onOpenStation={handleOpenStation}
+        onGuardGateChallenge={(portalTarget) => setGuardGateTarget(portalTarget)}
         onToast={pushToast}
         engineRef={engineRef}
       />
@@ -825,15 +1147,29 @@ export default function App() {
         player={playerRef.current}
         world={worldRef.current}
         marriedNpcName={marriedNpcName}
-        muted={muted}
+        muted={effectiveMuted}
         onToggleMute={toggleMute}
-        onOpenModal={(m) => setActiveModal(m)}
+        onToggleMount={handleToggleMount}
+        onOpenModal={(m) => {
+          if (m === 'repairs') {
+            setProfessionTab('repairs');
+          } else if (m === 'professions') {
+            setProfessionTab('blacksmith');
+          } else if (m === 'stables') {
+            setHousingTab('stables');
+          } else if (m === 'housing_guild') {
+            setHousingTab('housing');
+          }
+          setActiveModal(m);
+        }}
         onTriggerSkill={(s) => engineRef.current?.triggerSkill(s)}
         onTriggerAttack={() => engineRef.current?.triggerAttack()}
         onTriggerDodge={() => engineRef.current?.triggerDodge()}
         onTriggerInteract={() => engineRef.current?.triggerInteract()}
         onUseQuickPotion={handleQuickPotion}
-        onRespawn={() => engineRef.current?.respawnPlayer()}
+        onRespawn={handleRespawnWithAd}
+        onRewardedRevive={handleRewardedRevive}
+        crazyGamesActive={crazyGamesReady}
         onClearTrackZone={() => handleSetTrackedZone(null)}
       />
 
@@ -844,11 +1180,11 @@ export default function App() {
       )}
 
       {/* Non-blocking Toast Banner */}
-      <div className="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-1.5">
+      <div className="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-1.5 px-4 max-w-md w-full">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`px-4 py-1.5 rounded border text-xs font-bold shadow-lg ${
+            className={`px-4 py-1.5 rounded border text-xs font-bold shadow-lg text-center ${
               t.tone === 'legend'
                 ? 'border-amber-400 bg-amber-950/95 text-amber-200'
                 : t.tone === 'gold'
@@ -873,6 +1209,7 @@ export default function App() {
           onUnequip={handleUnequip}
           onUseConsumable={handleUseConsumable}
           onSellItem={handleSellItem}
+          onToggleMount={handleToggleMount}
         />
       )}
 
@@ -886,32 +1223,35 @@ export default function App() {
         />
       )}
 
-      {activeModal === 'professions' && (
+      {(activeModal === 'professions' || activeModal === 'repairs') && (
         <ProfessionModal
+          key={activeModal === 'repairs' ? 'repairs' : professionTab}
           player={playerRef.current}
           world={worldRef.current}
-          initialTab={professionTab}
+          initialTab={activeModal === 'repairs' ? 'repairs' : professionTab}
           onClose={() => setActiveModal(null)}
           onCraftRecipe={handleCraftRecipe}
           onBuyItem={handleBuyItem}
           onSellItem={handleSellItem}
           onSellAllItem={handleSellAllItem}
+          onRepairEquipment={handleRepairEquipment}
         />
       )}
 
-      {activeModal === 'housing_guild' && (
+      {(activeModal === 'housing_guild' || activeModal === 'stables') && (
         <HousingGuildModal
+          key={activeModal === 'stables' ? 'stables' : housingTab}
           player={playerRef.current}
           world={worldRef.current}
-          initialTab={housingTab}
+          initialTab={activeModal === 'stables' ? 'stables' : housingTab}
           onClose={() => setActiveModal(null)}
           onUpgradeHouse={handleUpgradeHouse}
           onPlaceFurniture={handlePlaceFurniture}
           onRemoveFurniture={handleRemoveFurniture}
-          onUpgradeGuildBuilding={handleUpgradeGuildBuilding}
-          onRecruitCompanion={handleRecruitCompanion}
-          onDispatchCompanion={handleDispatchCompanion}
-          onClaimCompanion={handleClaimCompanion}
+          onJoinGuild={handleJoinGuild}
+          onBuyMount={handleBuyMount}
+          onToggleMount={handleToggleMount}
+          onBoardCarriage={handleBoardCarriage}
           onSleepUntilDawn={() => handleSleepUntilDawn(0)}
         />
       )}
@@ -934,6 +1274,27 @@ export default function App() {
             handleSetTrackedZone('daily_raid');
             setActiveModal(null);
           }}
+          onTrackEventZone={(z) => {
+            handleSetTrackedZone(z ?? null);
+            setActiveModal(null);
+          }}
+          onOpenWeeklyDungeon={() => setActiveModal('weekly_dungeon')}
+        />
+      )}
+
+      {activeModal === 'weekly_dungeon' && (
+        <WeeklyDungeonModal onClose={() => setActiveModal(null)} />
+      )}
+
+      {guardGateTarget && (
+        <GuardGateModal
+          player={playerRef.current}
+          world={worldRef.current}
+          targetZone={guardGateTarget.targetZone}
+          gateLabel={guardGateTarget.label}
+          onClose={() => setGuardGateTarget(null)}
+          onAttemptPersuade={handleGuardPersuade}
+          onBribeGuards={handleGuardBribe}
         />
       )}
 
@@ -947,8 +1308,19 @@ export default function App() {
           onProposeMarriage={handleProposeMarriage}
           onClaimQuest={handleClaimQuest}
           onOpenMarket={() => {
+            setActiveNpcId(null);
             setProfessionTab('merchant');
             setActiveModal('professions');
+          }}
+          onOpenRepairs={() => {
+            setActiveNpcId(null);
+            setProfessionTab('repairs');
+            setActiveModal('repairs');
+          }}
+          onOpenStables={() => {
+            setActiveNpcId(null);
+            setHousingTab('stables');
+            setActiveModal('stables');
           }}
           onTalkTopic={handleTalkTopic}
           onBuyFromNpc={handleBuyFromNpc}
@@ -984,6 +1356,13 @@ export default function App() {
             >
               Export Offline Save (.json)
             </button>
+            <a
+              href="./aethervale-crazygames.zip"
+              download="aethervale-crazygames.zip"
+              className="block w-full py-2.5 rounded border border-emerald-500/45 bg-emerald-950/35 hover:border-emerald-400 text-center text-emerald-200 font-semibold text-xs"
+            >
+              Download CrazyGames Build (.zip)
+            </a>
             <button
               onClick={() => setShowTouchControls((v) => !v)}
               className="w-full py-2.5 rounded border border-slate-600 bg-[#0d111a] hover:border-amber-400 text-slate-100 font-semibold text-xs cursor-pointer"

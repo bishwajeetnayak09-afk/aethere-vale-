@@ -22,7 +22,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
 }) => {
   const [filter, setFilter] = useState<MapFilter>('all');
   const zoneList = Object.values(ZONES);
-  const mapPins = zoneList.filter((z) => z.type !== 'palace');
+  const mapPins = zoneList.filter((z) => z.type !== 'palace' && (z.id !== 'dragons_den' || world.discoveredDragonsDen));
   const trackedId = world.trackedZoneId || null;
 
   const activeRoute = useMemo(() => {
@@ -30,7 +30,6 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     return findZoneRoute(player.zone, trackedId);
   }, [player.zone, trackedId]);
 
-  // Deduplicated road segments between non-palace map pins
   const roadSegments = useMemo(() => {
     const seen = new Set<string>();
     const segs: { from: ZoneId; to: ZoneId; x1: number; y1: number; x2: number; y2: number; isRoute: boolean }[] = [];
@@ -47,9 +46,11 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     (Object.keys(WORLD_ROAD_EDGES) as ZoneId[]).forEach((from) => {
       const fZone = ZONES[from];
       if (!fZone || fZone.type === 'palace') return;
+      if (from === 'dragons_den' && !world.discoveredDragonsDen) return;
       WORLD_ROAD_EDGES[from].forEach((to) => {
         const tZone = ZONES[to];
         if (!tZone || tZone.type === 'palace') return;
+        if (to === 'dragons_den' && !world.discoveredDragonsDen) return;
         const key = [from, to].sort().join('::');
         if (seen.has(key)) return;
         seen.add(key);
@@ -65,33 +66,33 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
       });
     });
     return segs;
-  }, [activeRoute]);
+  }, [activeRoute, world.discoveredDragonsDen]);
 
   const filteredList = zoneList.filter((z) => {
+    if (z.id === 'dragons_den' && !world.discoveredDragonsDen) return false;
     if (filter === 'all') return true;
     if (filter === 'dungeon') return z.type === 'dungeon' || z.type === 'raid';
     if (filter === 'kingdom') return z.type === 'kingdom' || z.type === 'housing' || z.type === 'guild';
     return z.type === filter;
   });
 
+  const ev = world.worldEvent;
+
   return (
     <ModalShell
       title="Overland Atlas & Compass of Aethervale"
-      subtitle="30 Realms Connected by Road — Teleportation is Disabled. Select any destination to trace its overland route on your HUD Compass."
+      subtitle={`${filteredList.length} Charted Realms — Travel overland by Foot, Horse, or Guild Carriage. Tap any landmark to guide your HUD Compass.`}
       onClose={onClose}
       maxWidth="max-w-6xl"
     >
       <div className="space-y-3">
-        {/* Active Compass Route Strip */}
         <div className="rounded border border-slate-700 bg-[#0d111a] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
           {trackedId && activeRoute.length >= 2 ? (
             <>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <Navigation className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <span className="font-bold text-sky-300">Active Route ({activeRoute.length - 1} legs):</span>
-                <span className="text-slate-200">
-                  {activeRoute.map((id) => ZONES[id].name).join(' → ')}
-                </span>
+                <span className="text-slate-200">{activeRoute.map((id) => ZONES[id].name).join(' → ')}</span>
               </div>
               <button
                 onClick={() => onSelectTrackZone(null)}
@@ -104,7 +105,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
             <div className="flex items-center gap-2 text-xs text-slate-300">
               <Compass className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                Click any landmark pin or <strong>Track Compass</strong> button below to guide your overland journey through Forest Villages and Border Roads.
+                Select any pin or click <strong>Track Route</strong> to navigate overland—or visit Stables for fast Horse &amp; Carriage travel.
               </span>
             </div>
           )}
@@ -113,18 +114,18 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
         <div className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-2.5">
           {(
             [
-              ['all', 'All Realms (30)'],
-              ['kingdom', '7 Kingdoms & Sanctuary'],
-              ['forest', '5 Forests & Villages'],
-              ['fief', '5 Noble Estates'],
-              ['palace', '7 Royal Castles'],
+              ['all', 'All Realms'],
+              ['kingdom', 'Kingdoms & Sanctuary'],
+              ['forest', 'Forests & Villages'],
+              ['fief', 'Noble Estates'],
+              ['palace', 'Royal Castles'],
               ['dungeon', 'Dungeons & Raid'],
             ] as const
           ).map(([key, label]) => (
             <button
               key={key}
               onClick={() => setFilter(key)}
-              className={`px-3 py-1.5 rounded text-xs font-bold cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded text-xs font-bold cursor-pointer ${
                 filter === key
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-[#0d111a] border border-slate-700 text-slate-300 hover:border-amber-400'
@@ -136,26 +137,17 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Interactive Atlas Map Canvas */}
-          <div className="lg:col-span-7 relative h-80 md:h-[450px] rounded border border-slate-700 bg-[#0b1320] overflow-hidden">
+          <div className="lg:col-span-7 relative h-72 md:h-[440px] rounded border border-slate-700 bg-[#0b1320] overflow-hidden">
             <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full" preserveAspectRatio="none">
               <rect width="100" height="100" fill="#0b1526" />
-              {/* Northern Frostwatch Glacier */}
               <polygon points="38,2 64,2 68,16 54,21 37,14" fill="#2e465f" />
-              {/* Ironpeak North */}
               <polygon points="34,15 48,12 61,18 56,30 35,28" fill="#334155" />
-              {/* Verdant West */}
               <ellipse cx="22" cy="44" rx="19" ry="23" fill="#143624" />
-              {/* Solgard Crownlands */}
               <ellipse cx="48" cy="48" rx="18" ry="18" fill="#233022" />
-              {/* Aurelia Coast */}
               <ellipse cx="22" cy="76" rx="16" ry="13" fill="#3f331e" />
-              {/* Southern Sunspire Sands */}
               <ellipse cx="48" cy="89" rx="22" ry="10" fill="#7c5624" />
-              {/* Ashen Volcanic Wastes */}
               <ellipse cx="82" cy="48" rx="16" ry="26" fill="#3b1518" />
 
-              {/* All Overland Road Edges */}
               {roadSegments.map((seg, i) => (
                 <line
                   key={i}
@@ -177,6 +169,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
               const ts = TIER_COLORS[z.recommendedTier];
               const isFief = z.type === 'fief';
               const isForest = z.type === 'forest';
+              const hasEvent = Boolean(ev?.active && (ev.targetZone === z.id || ev.affectedKingdoms.includes(z.id)));
               return (
                 <button
                   key={z.id}
@@ -194,13 +187,15 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                         ? 'border-amber-300 bg-amber-400 shadow-[0_0_12px_#fbbf24]'
                         : isTracked
                         ? 'border-sky-300 bg-sky-500 shadow-[0_0_12px_#38bdf8]'
+                        : hasEvent
+                        ? 'border-rose-300 bg-rose-600'
                         : isForest
                         ? 'border-emerald-400 bg-emerald-950'
                         : isFief
                         ? 'border-purple-400 bg-purple-950'
                         : 'border-white/70 bg-slate-900'
                     }`}
-                    style={!isHere && !isTracked && !isFief && !isForest ? { borderColor: ts.hex } : undefined}
+                    style={!isHere && !isTracked && !hasEvent && !isFief && !isForest ? { borderColor: ts.hex } : undefined}
                   />
                   <span
                     className={`mt-0.5 px-1.5 py-0.5 rounded font-bold whitespace-nowrap bg-[#090d14]/90 border ${
@@ -208,6 +203,8 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                     } ${
                       isHere
                         ? 'border-amber-400 text-amber-300'
+                        : hasEvent
+                        ? 'border-rose-500 text-rose-200'
                         : isTracked
                         ? 'border-sky-400 text-sky-300'
                         : isForest
@@ -224,14 +221,14 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
             })}
           </div>
 
-          {/* Location List */}
-          <div className="lg:col-span-5 space-y-2 max-h-[450px] overflow-y-auto pr-1">
+          <div className="lg:col-span-5 space-y-2 max-h-[440px] overflow-y-auto pr-1">
             {filteredList.map((z) => {
               const isHere = player.zone === z.id;
               const isTracked = trackedId === z.id;
               const ts = TIER_COLORS[z.recommendedTier];
               const raidClearedToday = z.id === 'daily_raid' && world.lastDailyRaidDay === world.dayNumber;
               const fiefTier = z.type === 'fief' ? world.fiefDevelopment?.[z.id] || 1 : null;
+              const hasEvent = Boolean(ev?.active && (ev.targetZone === z.id || ev.affectedKingdoms.includes(z.id)));
               const route = isHere ? [] : findZoneRoute(player.zone, z.id);
               const hops = route.length >= 2 ? route.length - 1 : 0;
 
@@ -241,6 +238,8 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   className={`rounded border p-3 flex items-center justify-between gap-3 ${
                     isHere
                       ? 'border-amber-400 bg-amber-500/10'
+                      : hasEvent
+                      ? 'border-rose-500/50 bg-rose-950/20'
                       : isTracked
                       ? 'border-sky-400 bg-sky-500/10'
                       : 'border-slate-800 bg-[#0d111a]'
@@ -266,16 +265,17 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                       <span className="text-xs font-bold text-slate-100 truncate">{z.name}</span>
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      {z.kingdom} · <span className={ts.text}>{z.recommendedTier} Tier</span>
-                      {hops > 0 ? ` · ${hops} ${hops === 1 ? 'zone' : 'zones'} away` : ''}
-                      {fiefTier ? ` · Fief Dev ${fiefTier}/3` : ''}
-                      {raidClearedToday && ' · Cleared Today'}
+                      {z.kingdom} · <span className={ts.text}>{z.recommendedTier}</span>
+                      {hops > 0 ? ` · ${hops} ${hops === 1 ? 'zone' : 'zones'}` : ''}
+                      {fiefTier ? ` · Dev ${fiefTier}/3` : ''}
+                      {hasEvent ? ' · EVENT ACTIVE' : ''}
+                      {raidClearedToday && ' · Cleared'}
                     </div>
                   </div>
                   <button
                     onClick={() => onSelectTrackZone(isTracked ? null : z.id)}
                     disabled={isHere}
-                    className={`px-3 py-1.5 rounded text-xs font-bold shrink-0 ${
+                    className={`min-h-[36px] px-3 py-1.5 rounded text-xs font-bold shrink-0 ${
                       isHere
                         ? 'bg-slate-800 text-slate-400 cursor-default'
                         : isTracked
@@ -283,7 +283,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                         : 'bg-[#172033] border border-slate-600 hover:border-sky-400 text-sky-300 cursor-pointer'
                     }`}
                   >
-                    {isHere ? 'Here' : isTracked ? 'Tracking' : 'Track Route'}
+                    {isHere ? 'Here' : isTracked ? 'Tracking' : 'Track'}
                   </button>
                 </div>
               );

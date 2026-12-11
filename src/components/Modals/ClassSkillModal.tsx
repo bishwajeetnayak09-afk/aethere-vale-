@@ -1,8 +1,8 @@
 import React from 'react';
 import { Check, Lock, Shield, Sparkles } from 'lucide-react';
-import { CLASSES, ITEMS, QUESTS, TIER_COLORS, TIER_ORDER } from '../../data/worldData';
+import { CLASSES, ITEMS, QUESTS, TIER_COLORS } from '../../data/worldData';
 import { PlayerState, WorldState } from '../../types/game';
-import { canAscendClass, getItemCount, getPlayerPowerAndAuthority } from '../../utils/rpgLogic';
+import { canAscendClass, CLASS_TIER_ORDER, getItemCount, getPlayerPowerAndAuthority } from '../../utils/rpgLogic';
 import { ModalShell } from './ModalShell';
 
 interface ClassSkillModalProps {
@@ -21,7 +21,7 @@ export const ClassSkillModal: React.FC<ClassSkillModalProps> = ({
   onUpgradeSkill,
 }) => {
   const cls = CLASSES[player.classId];
-  const currentTierIdx = TIER_ORDER.indexOf(player.classTier);
+  const currentTierIdx = CLASS_TIER_ORDER.indexOf(player.classTier);
   const ascension = canAscendClass(player, world);
   const auth = getPlayerPowerAndAuthority(player, world);
 
@@ -142,7 +142,7 @@ export const ClassSkillModal: React.FC<ClassSkillModalProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {cls.skillTree.map((node) => {
               const rank = player.skillRanks[node.id] || 0;
-              const reqIdx = TIER_ORDER.indexOf(node.tierReq);
+              const reqIdx = CLASS_TIER_ORDER.indexOf(node.tierReq);
               const tierUnlocked = currentTierIdx >= reqIdx;
               const canBuy = tierUnlocked && rank < node.maxRank && player.skillPoints >= node.cost;
               const ts = TIER_COLORS[node.tierReq];

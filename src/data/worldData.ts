@@ -1,8 +1,8 @@
 import {
   ClassDef,
   CombatClassId,
-  GuildBuildingState,
-  GuildCompanion,
+  FamilyRole,
+  Gender,
   ItemDef,
   ItemTier,
   NpcDef,
@@ -13,15 +13,31 @@ import {
   ZoneDef,
   ZoneId,
 } from '../types/game';
+import {
+  CARRIAGE_ROUTES,
+  EXTRA_ENEMIES,
+  EXTRA_ITEMS,
+  EXTRA_NPCS,
+  EXTRA_QUESTS,
+  EXTRA_RECIPES,
+  EXTRA_ZONES,
+  FACTION_GUILDS,
+  GUILD_RANK_ORDER,
+  GUILD_RANK_XP,
+  MOUNT_DEFS,
+} from './worldExtensions';
 
-export const TIER_ORDER: ItemTier[] = ['Lower', 'Higher', 'Epic', 'Unique', 'Legendary'];
+export { CARRIAGE_ROUTES, FACTION_GUILDS, GUILD_RANK_ORDER, GUILD_RANK_XP, MOUNT_DEFS };
+
+export const TIER_ORDER: ItemTier[] = ['Lower', 'Higher', 'Epic', 'Legendary', 'Mythic', 'Unique'];
 
 export const TIER_COLORS: Record<ItemTier, { hex: string; border: string; text: string; bg: string }> = {
   Lower: { hex: '#94a3b8', border: 'border-slate-500/40', text: 'text-slate-300', bg: 'bg-slate-800/70' },
   Higher: { hex: '#34d399', border: 'border-emerald-500/50', text: 'text-emerald-300', bg: 'bg-emerald-950/60' },
   Epic: { hex: '#a78bfa', border: 'border-violet-500/60', text: 'text-violet-300', bg: 'bg-violet-950/60' },
-  Unique: { hex: '#fb7185', border: 'border-rose-500/60', text: 'text-rose-300', bg: 'bg-rose-950/60' },
   Legendary: { hex: '#fbbf24', border: 'border-amber-400/70', text: 'text-amber-300', bg: 'bg-amber-950/60' },
+  Mythic: { hex: '#f97316', border: 'border-orange-500/70', text: 'text-orange-300', bg: 'bg-orange-950/60' },
+  Unique: { hex: '#fb7185', border: 'border-rose-500/60', text: 'text-rose-300', bg: 'bg-rose-950/60' },
 };
 
 export const RACES: Record<RaceId, RaceDef> = {
@@ -269,7 +285,7 @@ export const CLASSES: Record<CombatClassId, ClassDef> = {
   },
 };
 
-export const ITEMS: Record<string, ItemDef> = {
+const BASE_ITEMS: Record<string, ItemDef> = {
   // === MATERIALS ===
   copper_ore: { id: 'copper_ore', name: 'Copper Ore', tier: 'Lower', category: 'material', description: 'Common ore mined in Solgard hills.', baseValue: 12, color: '#d97706', iconType: 'ore' },
   iron_ore: { id: 'iron_ore', name: 'Iron Ore', tier: 'Higher', category: 'material', description: 'Sturdy metal ore found around Ironpeak.', baseValue: 26, color: '#94a3b8', iconType: 'ore' },
@@ -345,7 +361,9 @@ export const ITEMS: Record<string, ItemDef> = {
   furn_garden: { id: 'furn_garden', name: 'Moonwell Herb Planter', tier: 'Higher', category: 'furniture', description: 'Home furniture: Yields free herbs every new day.', baseValue: 220, color: '#34d399', iconType: 'furniture' },
 };
 
-export const RECIPES: RecipeDef[] = [
+export const ITEMS: Record<string, ItemDef> = { ...BASE_ITEMS, ...EXTRA_ITEMS };
+
+const BASE_RECIPES: RecipeDef[] = [
   // Blacksmith
   {
     id: 'rec_higher_sword',
@@ -620,6 +638,8 @@ export const RECIPES: RecipeDef[] = [
   },
 ];
 
+export const RECIPES: RecipeDef[] = [...BASE_RECIPES, ...EXTRA_RECIPES];
+
 export interface FiefProvinceMeta {
   fiefId: ZoneId;
   name: string;
@@ -704,7 +724,7 @@ export const FIEF_PROVINCES: Record<string, FiefProvinceMeta> = {
   },
 };
 
-export const ZONES: Record<ZoneId, ZoneDef> = {
+const BASE_ZONES: Partial<Record<ZoneId, ZoneDef>> = {
   solgard: {
     id: 'solgard',
     name: 'Solgard Capital',
@@ -1032,15 +1052,15 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
   },
   guild_castle: {
     id: 'guild_castle',
-    name: 'Aethervale Guild Castle',
-    kingdom: 'Guild Stronghold',
+    name: 'Aethervale Grand Guild Hall',
+    kingdom: 'Chartered Faction HQ',
     type: 'guild',
     recommendedTier: 'Higher',
-    description: 'Your fortified Guild Keep. Upgrade wings, craft at Guild stations, sell materials to the Guild Quartermaster, and dispatch companions.',
+    description: 'Headquarters of the Monster Hunter Guild and chartered faction boards. Register with guilds, claim defense bounties, repair gear, and catch express carriages.',
     ambientColor: '#1e1b4b',
     groundColor: '#334155',
     accentTileColor: '#475569',
-    hasWaystone: false,
+    hasWaystone: true,
     mapPos: { x: 56, y: 42 },
   },
   dungeon_warren: {
@@ -1097,7 +1117,11 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
   },
 };
 
-export const NPCS: Record<string, NpcDef> = {
+export const ZONES: Record<ZoneId, ZoneDef> = { ...BASE_ZONES, ...EXTRA_ZONES } as Record<ZoneId, ZoneDef>;
+
+type BaseNpcDef = Omit<NpcDef, 'gender'> & { gender?: Gender };
+
+const BASE_NPCS: Record<string, BaseNpcDef> = {
   // === ROMANCE, GUILD & CRAFT MASTERS ===
   lyra: {
     id: 'lyra',
@@ -1416,8 +1440,7 @@ export const NPCS: Record<string, NpcDef> = {
     tradeItems: [
       { itemId: 'higher_steel_edge', priceMult: 0.95 },
       { itemId: 'epic_mythril_reaver', priceMult: 1.0 },
-      { itemId: 'masterwork_blade_manual', priceMult: 1.0, minAuthority: 3 },
-      { itemId: 'unique_obsidian_fang', priceMult: 1.05, minAuthority: 4 },
+      { itemId: 'epic_hp_pot', priceMult: 1.0, minAuthority: 2 },
     ],
     spouseBuffText: '',
     shirtColor: '#7f1d1d',
@@ -1457,7 +1480,6 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'mana_tonic', priceMult: 0.9 },
       { itemId: 'epic_hp_pot', priceMult: 0.95 },
       { itemId: 'epic_runic_signet', priceMult: 1.0 },
-      { itemId: 'archmage_orb', priceMult: 1.0, minAuthority: 3 },
       { itemId: 'astral_crystal', priceMult: 1.05, minAuthority: 4 },
     ],
     spouseBuffText: '',
@@ -1497,7 +1519,7 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'moonbloom', priceMult: 1.0 },
       { itemId: 'crimson_lotus', priceMult: 1.0 },
       { itemId: 'epic_hp_pot', priceMult: 0.95 },
-      { itemId: 'archmage_orb', priceMult: 1.05, minAuthority: 4 },
+      { itemId: 'epic_runic_signet', priceMult: 1.05, minAuthority: 3 },
     ],
     spouseBuffText: '',
     shirtColor: '#0f766e',
@@ -1536,7 +1558,7 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'iron_ore', priceMult: 1.0 },
       { itemId: 'mythril_ore', priceMult: 1.0 },
       { itemId: 'epic_mythril_plate', priceMult: 0.98 },
-      { itemId: 'masterwork_blade_manual', priceMult: 1.02, minAuthority: 4 },
+      { itemId: 'epic_runeband', priceMult: 1.02, minAuthority: 3 },
     ],
     spouseBuffText: '',
     shirtColor: '#991b1b',
@@ -1576,9 +1598,7 @@ export const NPCS: Record<string, NpcDef> = {
     tradeItems: [
       { itemId: 'titan_flask', priceMult: 0.95 },
       { itemId: 'royal_seal', priceMult: 1.0 },
-      { itemId: 'unique_dragonscale', priceMult: 1.05, minAuthority: 4 },
       { itemId: 'sovereign_elixir', priceMult: 1.0, minAuthority: 5 },
-      { itemId: 'legendary_aether_crownblade', priceMult: 1.0, minAuthority: 5 },
     ],
     spouseBuffText: '',
     questId: 'royal_solgard_decree',
@@ -1595,32 +1615,34 @@ export const NPCS: Record<string, NpcDef> = {
     socialRank: 'queen',
     level: 80,
     powerRating: 7820,
-    requiredAuthority: 4,
+    requiredAuthority: 3,
     zone: 'palace_solgard',
     homeX: 47,
     homeY: 11,
     role: 'royal',
     occupation: 'High Queen & Crown Diplomat',
     wealthGold: 82000,
-    backstory: 'Queen Isolde negotiated the Five-Kingdom Trade Charter with Port Aurelia and Ironpeak, keeping peace between rival crowns.',
-    marriageable: false,
+    backstory: 'Queen Isolde governs Solgard diplomatic charters after King Aldric fateful crusade, safeguarding peace across the realm.',
+    marriageable: true,
+    widowed: true,
     favoriteGifts: ['gift_bouquet', 'moonbloom', 'royal_seal'],
-    likedGifts: ['trade_silk'],
-    dialogueGreeting: 'Blessings of the Dawn upon you, Eminent hero. Our city walls keep Solgard safe, while your banner protects our border farms.',
-    dialogueHighTrust: 'Your deeds echo through the Palace halls. Wear your colors proudly, champion.',
-    dialogueMarried: '',
-    dialogueLowAuthority: 'The Queen grants audiences only to recognized nobles and heroes of Authority Rank 4 (Eminent). Earn renown first!',
+    likedGifts: ['trade_silk', 'gold_ore'],
+    dialogueGreeting: 'Blessings of the Dawn upon you, hero. With the Crown weighed by shadow, loyal champions mean everything to Solgard.',
+    dialogueHighTrust: 'Your devotion shines brighter than any jewel in the Crown Hall. Few souls have ever touched my heart as you do.',
+    dialogueMarried: 'Welcome back to our Crown Hall, my Royal Consort. Solgard prospers under our shared banner!',
+    dialogueLowAuthority: 'The Queen grants audiences to heroes of Authority Rank 3+ or those who bear Guild and Royal honors.',
     dialogueTopics: [
-      { id: 'diplomacy', label: 'Ask about the Elven & Dwarven Crowns', response: 'King Orion of Verdant and High King Thrain of Ironpeak honor ancient pacts, though each demands great Authority before granting audience.' },
-      { id: 'homestead', label: 'Speak of Life in Solgard', response: 'Upgrade your Homestead and Guild Castle—true leaders build realms, not just swords.', trustBonus: 2 },
+      { id: 'diplomacy', label: 'Ask about the Elven & Dwarven Crowns', response: 'King Orion of Verdant and High King Thrain of Ironpeak honor ancient pacts, though each guards their throne closely.', trustBonus: 2 },
+      { id: 'crown_story', label: 'Offer solace regarding the Fallen Crown', response: 'Complete the Fallen Crown trial in the Sunken Crypt to honor the realm sacrifice—perhaps then my heart can look toward tomorrow.', trustBonus: 4, loveBonus: 6 },
+      { id: 'homestead', label: 'Speak of Life in Solgard', response: 'A true leader builds homes, guilds, and trust—never swords alone.', trustBonus: 2, loveBonus: 3 },
     ],
     tradeItems: [
       { itemId: 'gift_bouquet', priceMult: 0.95 },
       { itemId: 'epic_hp_pot', priceMult: 0.95 },
-      { itemId: 'unique_ember_seal', priceMult: 1.05, minAuthority: 4 },
       { itemId: 'sovereign_elixir', priceMult: 1.0, minAuthority: 5 },
     ],
-    spouseBuffText: '',
+    spouseBuffText: '+280g Royal Daily Stipend, +20% All Stats & Full Crown Palace Access',
+    questId: 'royal_queen_widow_trial',
     shirtColor: '#4338ca',
     hairColor: '#78350f',
     skinColor: '#f8d9c6',
@@ -1770,7 +1792,6 @@ export const NPCS: Record<string, NpcDef> = {
     tradeItems: [
       { itemId: 'gift_bouquet', priceMult: 0.9 },
       { itemId: 'soul_dew', priceMult: 1.0 },
-      { itemId: 'legendary_celestial_regalia', priceMult: 1.0, minAuthority: 5 },
     ],
     spouseBuffText: '',
     shirtColor: '#0f766e',
@@ -1878,7 +1899,6 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'mythril_ore', priceMult: 0.95 },
       { itemId: 'epic_mythril_plate', priceMult: 1.0 },
       { itemId: 'dragonheart_gem', priceMult: 1.05, minAuthority: 5 },
-      { itemId: 'legendary_aether_crownblade', priceMult: 1.0, minAuthority: 5 },
     ],
     spouseBuffText: '',
     questId: 'royal_ironpeak_decree',
@@ -2016,7 +2036,6 @@ export const NPCS: Record<string, NpcDef> = {
     tradeItems: [
       { itemId: 'trade_silk', priceMult: 0.9 },
       { itemId: 'royal_seal', priceMult: 0.95 },
-      { itemId: 'unique_ember_seal', priceMult: 1.05, minAuthority: 4 },
     ],
     spouseBuffText: '',
     shirtColor: '#0369a1',
@@ -2121,7 +2140,6 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'obsidian_shard', priceMult: 0.95 },
       { itemId: 'dragonheart_gem', priceMult: 1.0 },
       { itemId: 'sovereign_elixir', priceMult: 0.95 },
-      { itemId: 'legendary_eternity_band', priceMult: 1.0 },
     ],
     spouseBuffText: '',
     questId: 'royal_ashen_decree',
@@ -2233,7 +2251,7 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'gift_wine', priceMult: 0.95 },
       { itemId: 'trade_silk', priceMult: 1.0 },
       { itemId: 'royal_seal', priceMult: 1.0 },
-      { itemId: 'masterwork_blade_manual', priceMult: 1.05, minAuthority: 3 },
+      { itemId: 'epic_runeband', priceMult: 1.05, minAuthority: 3 },
     ],
     spouseBuffText: '',
     shirtColor: '#047857',
@@ -2649,7 +2667,6 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'trade_silk', priceMult: 0.9 },
       { itemId: 'gift_wine', priceMult: 0.95 },
       { itemId: 'royal_seal', priceMult: 0.98 },
-      { itemId: 'unique_ember_seal', priceMult: 1.05, minAuthority: 4 },
     ],
     spouseBuffText: '',
     shirtColor: '#0284c7',
@@ -3372,7 +3389,6 @@ export const NPCS: Record<string, NpcDef> = {
       { itemId: 'mythril_ore', priceMult: 0.92 },
       { itemId: 'epic_mythril_plate', priceMult: 0.98 },
       { itemId: 'titan_flask', priceMult: 0.95 },
-      { itemId: 'legendary_aether_crownblade', priceMult: 1.0, minAuthority: 5 },
     ],
     spouseBuffText: '',
     shirtColor: '#0284c7',
@@ -3612,7 +3628,6 @@ export const NPCS: Record<string, NpcDef> = {
     tradeItems: [
       { itemId: 'trade_spices', priceMult: 0.85 },
       { itemId: 'sovereign_elixir', priceMult: 0.95, minAuthority: 5 },
-      { itemId: 'legendary_eternity_band', priceMult: 1.0, minAuthority: 5 },
     ],
     spouseBuffText: '',
     shirtColor: '#d97706',
@@ -3646,7 +3661,6 @@ export const NPCS: Record<string, NpcDef> = {
     tradeItems: [
       { itemId: 'soul_dew', priceMult: 0.95 },
       { itemId: 'titan_flask', priceMult: 0.98 },
-      { itemId: 'legendary_celestial_regalia', priceMult: 1.0, minAuthority: 5 },
     ],
     spouseBuffText: '',
     shirtColor: '#be185d',
@@ -4574,7 +4588,95 @@ export const NPCS: Record<string, NpcDef> = {
   },
 };
 
-export const QUESTS: Record<string, QuestDef> = {
+const FEMALE_NPC_IDS = new Set([
+  'lyra', 'seraphina', 'vespera', 'tavernkeeper_bryn', 'archmage_celestia', 'queen_isolde',
+  'elf_queen_sylphia', 'elf_noble_faye', 'dwarf_queen_brynja', 'noble_duchess_clara',
+  'commoner_maren', 'drakari_queen_zyra', 'noble_coach_mirella', 'sol_apothecary_elena',
+  'ver_herbalist_nyx', 'ver_merchant_syl', 'aur_carriage_contessa', 'aur_chemist_cora',
+  'ash_relic_zara', 'sol_cit_jeweler_sylvia', 'sol_cit_farmer_mira', 'ver_cit_guard_s',
+  'ver_cit_peddler_elara', 'iron_cit_baker_helga', 'aur_cit_fisher_nora', 'frost_queen_astrid',
+  'frost_innkeeper_sigrid', 'frost_commoner_freya', 'sun_queen_yasmin', 'sun_innkeeper_leila',
+  'sun_commoner_samira', 'starbough_steward', 'devries_dyer', 'forest_whisp_herbalist',
+]);
+
+const DWARVEN_SMITH_IDS = new Set([
+  'torin', 'iron_cit_smith_kegg', 'goldvein_smelter', 'forest_iron_smith',
+]);
+
+const ROMANCE_ENABLED_IDS = new Set([
+  'lyra', 'torin', 'seraphina', 'kaelen', 'vespera',
+  'queen_isolde', 'noble_doge_ricardo', 'noble_marcus', 'elf_noble_faye',
+  'noble_duchess_clara', 'ver_carriage_vaelin', 'aur_carriage_contessa',
+  'sol_cit_jeweler_sylvia', 'ver_cit_peddler_elara', 'frost_commoner_freya', 'sun_commoner_samira',
+]);
+
+const SPOUSE_LINK_MAP: Record<string, { spouseId?: string; familyRole?: FamilyRole; houseId?: string; widowed?: boolean; spouseBuffText?: string }> = {
+  king_aldric: { spouseId: 'queen_isolde', familyRole: 'king' },
+  queen_isolde: {
+    familyRole: 'queen',
+    widowed: true,
+    spouseBuffText: '+280g Royal Daily Stipend, +20% All Stats & Full Solgard Palace Access',
+  },
+  noble_doge_ricardo: {
+    familyRole: 'king',
+    widowed: true,
+    spouseBuffText: '+240g Aurelian Royal Stipend & Full Marble Palazzo Access',
+  },
+  elf_king_orion: { spouseId: 'elf_queen_sylphia', familyRole: 'king' },
+  elf_queen_sylphia: { spouseId: 'elf_king_orion', familyRole: 'queen' },
+  dwarf_king_thrain: { spouseId: 'dwarf_queen_brynja', familyRole: 'king' },
+  dwarf_queen_brynja: { spouseId: 'dwarf_king_thrain', familyRole: 'queen' },
+  drakari_king_ignar: { spouseId: 'drakari_queen_zyra', familyRole: 'king' },
+  drakari_queen_zyra: { spouseId: 'drakari_king_ignar', familyRole: 'queen' },
+  frost_king_torvald: { spouseId: 'frost_queen_astrid', familyRole: 'king' },
+  frost_queen_astrid: { spouseId: 'frost_king_torvald', familyRole: 'queen' },
+  sun_king_malik: { spouseId: 'sun_queen_yasmin', familyRole: 'king' },
+  sun_queen_yasmin: { spouseId: 'sun_king_malik', familyRole: 'queen' },
+  noble_coach_cassian: { spouseId: 'noble_coach_mirella', familyRole: 'noble_lord', houseId: 'fief_montfort' },
+  noble_coach_mirella: { spouseId: 'noble_coach_cassian', familyRole: 'noble_lady', houseId: 'fief_montfort' },
+  sol_farmer_bram: { spouseId: 'sol_wife_claire', familyRole: 'spouse' },
+  noble_marcus: { familyRole: 'noble_lord', houseId: 'fief_montfort', spouseBuffText: '+140g Daily Noble Allowance & Montfort Estate Access' },
+  elf_noble_faye: { familyRole: 'noble_lady', houseId: 'fief_starbough', spouseBuffText: '+145g Daily Noble Allowance & Starbough Estate Access' },
+  noble_duchess_clara: { familyRole: 'noble_lady', houseId: 'fief_devries', spouseBuffText: '+155g Daily Noble Allowance & De Vries Estate Access' },
+  ver_carriage_vaelin: { familyRole: 'noble_lord', houseId: 'fief_starbough', spouseBuffText: '+145g Daily Noble Allowance & Starbough Estate Access' },
+  aur_carriage_contessa: { familyRole: 'noble_lady', houseId: 'fief_devries', spouseBuffText: '+155g Daily Noble Allowance & De Vries Estate Access' },
+};
+
+export const NPCS: Record<string, NpcDef> = {
+  ...Object.fromEntries(
+    Object.entries(BASE_NPCS).map(([id, npc]) => {
+      const link = SPOUSE_LINK_MAP[id] || {};
+      const defaultRole: FamilyRole =
+        npc.socialRank === 'guard'
+          ? 'guard'
+          : npc.socialRank === 'king'
+            ? 'king'
+            : npc.socialRank === 'queen'
+              ? 'queen'
+              : npc.socialRank === 'noble'
+                ? (FEMALE_NPC_IDS.has(id) ? 'noble_lady' : 'noble_lord')
+                : DWARVEN_SMITH_IDS.has(id)
+                  ? 'dwarven_smith'
+                  : 'citizen';
+      const enriched: NpcDef = {
+        ...npc,
+        gender: npc.gender ?? (FEMALE_NPC_IDS.has(id) ? 'female' : 'male'),
+        familyRole: link.familyRole ?? npc.familyRole ?? defaultRole,
+        spouseId: link.spouseId ?? npc.spouseId,
+        houseId: link.houseId ?? npc.houseId ?? (npc.zone.startsWith('fief_') ? npc.zone : undefined),
+        widowed: link.widowed ?? npc.widowed,
+        isDwarvenSmith: DWARVEN_SMITH_IDS.has(id) || npc.isDwarvenSmith,
+        marriageable: ROMANCE_ENABLED_IDS.has(id) ? true : npc.marriageable,
+        spouseBuffText: link.spouseBuffText ?? npc.spouseBuffText,
+        dislikedGifts: npc.dislikedGifts ?? (npc.socialRank === 'noble' || npc.socialRank === 'queen' || npc.socialRank === 'king' ? ['slime_gel', 'copper_ore', 'goblin_fang'] : ['slime_gel']),
+      };
+      return [id, enriched];
+    })
+  ),
+  ...EXTRA_NPCS,
+};
+
+const BASE_QUESTS: Record<string, QuestDef> = {
   // === ASCENSION QUEST LINES (Required to upgrade Class Tier!) ===
   ascend_higher: {
     id: 'ascend_higher',
@@ -4754,6 +4856,8 @@ export const QUESTS: Record<string, QuestDef> = {
   },
 };
 
+export const QUESTS: Record<string, QuestDef> = { ...BASE_QUESTS, ...EXTRA_QUESTS };
+
 export interface EnemyTemplate {
   id: string;
   family: string;
@@ -4773,7 +4877,7 @@ export interface EnemyTemplate {
   drops: { itemId: string; chance: number; qty: number }[];
 }
 
-export const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
+const BASE_ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
   slime: {
     id: 'slime',
     family: 'any_early',
@@ -4937,7 +5041,7 @@ export const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
     radius: 26,
     color: '#4d7c0f',
     accent: '#facc15',
-    drops: [{ itemId: 'goblin_fang', chance: 1, qty: 4 }, { itemId: 'iron_ore', chance: 1, qty: 3 }, { itemId: 'higher_steel_edge', chance: 0.55, qty: 1 }],
+    drops: [{ itemId: 'goblin_fang', chance: 1, qty: 4 }, { itemId: 'iron_ore', chance: 1, qty: 3 }, { itemId: 'higher_steel_edge', chance: 0.14, qty: 1 }],
   },
   crypt_wraith: {
     id: 'crypt_wraith',
@@ -4988,7 +5092,7 @@ export const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
     radius: 28,
     color: '#5b21b6',
     accent: '#e9d5ff',
-    drops: [{ itemId: 'crypt_essence', chance: 1, qty: 4 }, { itemId: 'mythril_ore', chance: 1, qty: 3 }, { itemId: 'epic_mythril_reaver', chance: 0.5, qty: 1 }],
+    drops: [{ itemId: 'crypt_essence', chance: 1, qty: 4 }, { itemId: 'mythril_ore', chance: 1, qty: 3 }, { itemId: 'epic_mythril_reaver', chance: 0.12, qty: 1 }],
   },
   spire_wyvern: {
     id: 'spire_wyvern',
@@ -5022,7 +5126,7 @@ export const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
     radius: 34,
     color: '#be123c',
     accent: '#fb923c',
-    drops: [{ itemId: 'dragonheart_gem', chance: 1, qty: 2 }, { itemId: 'drake_scale', chance: 1, qty: 3 }, { itemId: 'unique_obsidian_fang', chance: 0.45, qty: 1 }],
+    drops: [{ itemId: 'dragonheart_gem', chance: 1, qty: 2 }, { itemId: 'drake_scale', chance: 1, qty: 3 }, { itemId: 'unique_obsidian_fang', chance: 0.09, qty: 1 }],
   },
   raid_titan: {
     id: 'raid_titan',
@@ -5042,25 +5146,15 @@ export const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = {
     accent: '#fbbf24',
     drops: [
       { itemId: 'abyssal_core', chance: 1, qty: 2 },
-      { itemId: 'astral_crystal', chance: 1, qty: 3 },
-      { itemId: 'legendary_aether_crownblade', chance: 0.4, qty: 1 },
+      { itemId: 'astral_crystal', chance: 1, qty: 2 },
+      { itemId: 'abyssal_fragment', chance: 0.45, qty: 1 },
+      { itemId: 'legendary_aether_crownblade', chance: 0.08, qty: 1 },
+      { itemId: 'mythic_wyrmscale_aegis', chance: 0.04, qty: 1 },
     ],
   },
 };
 
-export const INITIAL_GUILD_BUILDINGS: GuildBuildingState[] = [
-  { id: 'keep', name: 'Sovereign Keep', level: 1, maxLevel: 5, description: 'Central citadel increasing Guild capacity and all hero stats.', bonusText: '+5% Max HP & ATK per level' },
-  { id: 'barracks', name: 'Vanguard Barracks', level: 1, maxLevel: 5, description: 'Trains guild companions and increases EXP gain.', bonusText: '+8% Combat EXP per level' },
-  { id: 'treasury', name: 'Aether Treasury', level: 1, maxLevel: 5, description: 'Collects kingdom taxes and boosts material & trade yields.', bonusText: '+10% Material Sale & Trade Profit per level' },
-  { id: 'alchemy_tower', name: 'Arcane Workshop', level: 1, maxLevel: 5, description: 'Improves Blacksmith & Alchemist craft mastery.', bonusText: '+10% Craft EXP & MP Regen per level' },
-  { id: 'raid_portal', name: 'Abyssal Expedition Hall', level: 1, maxLevel: 5, description: 'Reinforces guild squads venturing into the Daily Raid.', bonusText: '+15% Raid Chest Gold & Drop Luck per level' },
-];
-
-export const INITIAL_COMPANIONS: GuildCompanion[] = [
-  { id: 'comp_rowan', name: 'Rowan the Shield', classId: 'warrior', tier: 'Higher', recruited: false, recruitCost: 250, missionEndsAt: 0, missionRewardGold: 140 },
-  { id: 'comp_elara', name: 'Elara Sparkweaver', classId: 'mage', tier: 'Epic', recruited: false, recruitCost: 550, missionEndsAt: 0, missionRewardGold: 290 },
-  { id: 'comp_thorne', name: 'Thorne Silentstep', classId: 'rogue', tier: 'Unique', recruited: false, recruitCost: 1100, missionEndsAt: 0, missionRewardGold: 540 },
-];
+export const ENEMY_TEMPLATES: Record<string, EnemyTemplate> = { ...BASE_ENEMY_TEMPLATES, ...EXTRA_ENEMIES };
 
 export const TRADE_PRODUCER_MAP: Record<string, ZoneId> = {
   trade_grain: 'solgard',
@@ -5071,23 +5165,23 @@ export const TRADE_PRODUCER_MAP: Record<string, ZoneId> = {
 };
 
 export const SHOP_STOCK_BY_ZONE: Partial<Record<ZoneId, string[]>> = {
-  solgard: ['minor_hp_pot', 'tavern_roast', 'greater_hp_pot', 'copper_band', 'furn_hearth', 'furn_garden', 'trade_grain'],
+  solgard: ['minor_hp_pot', 'tavern_roast', 'greater_hp_pot', 'rusty_blade', 'traveler_tunic', 'copper_band', 'furn_hearth', 'furn_garden', 'trade_grain'],
   fief_montfort: ['minor_hp_pot', 'tavern_roast', 'gift_wine', 'trade_grain'],
   verdant: ['minor_hp_pot', 'mana_tonic', 'greater_hp_pot', 'gift_bouquet', 'trade_spices'],
   fief_starbough: ['minor_hp_pot', 'mana_tonic', 'moonbloom', 'gift_bouquet', 'trade_spices'],
-  ironpeak: ['greater_hp_pot', 'higher_steel_edge', 'higher_warden_mail', 'furn_anvil', 'trade_ingots'],
-  fief_goldvein: ['greater_hp_pot', 'copper_ore', 'iron_ore', 'higher_steel_edge', 'trade_ingots'],
-  aurelia: ['greater_hp_pot', 'mana_tonic', 'gift_wine', 'royal_seal', 'furn_trophy', 'trade_silk'],
+  ironpeak: ['greater_hp_pot', 'higher_steel_edge', 'higher_warden_mail', 'iron_ore', 'silver_ore', 'furn_anvil', 'trade_ingots'],
+  fief_goldvein: ['greater_hp_pot', 'copper_ore', 'iron_ore', 'silver_ore', 'higher_steel_edge', 'trade_ingots'],
+  aurelia: ['greater_hp_pot', 'mana_tonic', 'gift_wine', 'royal_seal', 'trade_silk'],
   fief_devries: ['greater_hp_pot', 'gift_wine', 'gift_bouquet', 'trade_silk'],
-  ashen: ['epic_hp_pot', 'titan_flask', 'sovereign_elixir', 'trade_relics'],
-  fief_valerius: ['epic_hp_pot', 'titan_flask', 'obsidian_shard', 'trade_relics'],
-  kingdom_frostwatch: ['greater_hp_pot', 'mana_tonic', 'epic_hp_pot', 'mythril_ore', 'trade_ingots'],
+  ashen: ['epic_hp_pot', 'titan_flask', 'trade_relics'],
+  fief_valerius: ['epic_hp_pot', 'titan_flask', 'trade_relics'],
+  kingdom_frostwatch: ['greater_hp_pot', 'mana_tonic', 'epic_hp_pot', 'silver_ore', 'trade_ingots'],
   kingdom_sunspire: ['greater_hp_pot', 'epic_hp_pot', 'titan_flask', 'trade_spices', 'trade_silk'],
   forest_solgard: ['minor_hp_pot', 'tavern_roast', 'sunleaf', 'trade_grain'],
   forest_whisperwood: ['minor_hp_pot', 'mana_tonic', 'moonbloom', 'trade_spices'],
-  forest_ironpass: ['greater_hp_pot', 'tavern_roast', 'iron_ore', 'trade_ingots'],
+  forest_ironpass: ['greater_hp_pot', 'tavern_roast', 'iron_ore', 'silver_ore', 'trade_ingots'],
   forest_corsair_cove: ['greater_hp_pot', 'mana_tonic', 'tavern_roast', 'trade_silk'],
-  forest_ashen_wastes: ['greater_hp_pot', 'epic_hp_pot', 'obsidian_shard', 'trade_relics'],
+  forest_ashen_wastes: ['greater_hp_pot', 'epic_hp_pot', 'trade_relics'],
   guild_castle: ['minor_hp_pot', 'greater_hp_pot', 'epic_hp_pot', 'mana_tonic', 'royal_seal'],
 };
 

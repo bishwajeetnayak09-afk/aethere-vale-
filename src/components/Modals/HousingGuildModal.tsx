@@ -1,21 +1,32 @@
 import React, { useState } from 'react';
-import { Castle, Heart, Home, Shield, Sun, Users } from 'lucide-react';
-import { ITEMS, NPCS, TIER_COLORS } from '../../data/worldData';
-import { GuildBuildingState, PlayerState, WorldState } from '../../types/game';
+import { Award, Compass, Heart, Home, Shield, Sparkles, Sun } from 'lucide-react';
+import {
+  CARRIAGE_ROUTES,
+  FACTION_GUILDS,
+  GUILD_RANK_ORDER,
+  GUILD_RANK_XP,
+  ITEMS,
+  MOUNT_DEFS,
+  NPCS,
+  TIER_COLORS,
+  ZONES,
+} from '../../data/worldData';
+import { FactionGuildId, MountTier, PlayerState, WorldState } from '../../types/game';
+import { getCarriageQuote, getHighestGuildRank } from '../../utils/rpgLogic';
 import { ModalShell } from './ModalShell';
 
 interface HousingGuildModalProps {
   player: PlayerState;
   world: WorldState;
-  initialTab?: 'housing' | 'guild';
+  initialTab?: 'housing' | 'guild' | 'stables';
   onClose: () => void;
   onUpgradeHouse: () => void;
   onPlaceFurniture: (slotIdx: number, furnitureId: string) => void;
   onRemoveFurniture: (slotIdx: number) => void;
-  onUpgradeGuildBuilding: (buildingId: GuildBuildingState['id']) => void;
-  onRecruitCompanion: (compId: string) => void;
-  onDispatchCompanion: (compId: string) => void;
-  onClaimCompanion: (compId: string) => void;
+  onJoinGuild: (guildId: FactionGuildId) => void;
+  onBuyMount: (tier: Exclude<MountTier, 'none'>) => void;
+  onToggleMount: () => void;
+  onBoardCarriage: (routeId: string) => void;
   onSleepUntilDawn: () => void;
 }
 
@@ -27,31 +38,31 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
   onUpgradeHouse,
   onPlaceFurniture,
   onRemoveFurniture,
-  onUpgradeGuildBuilding,
-  onRecruitCompanion,
-  onDispatchCompanion,
-  onClaimCompanion,
+  onJoinGuild,
+  onBuyMount,
+  onToggleMount,
+  onBoardCarriage,
   onSleepUntilDawn,
 }) => {
-  const [tab, setTab] = useState<'housing' | 'guild'>(initialTab);
+  const [tab, setTab] = useState<'housing' | 'guild' | 'stables'>(initialTab);
   const houseNames = ['Solgard Cottage', 'Noble Manor', 'Grand Royal Estate'];
   const houseUpgradeCost = world.housingLevel === 1 ? 450 : 1200;
   const ownedFurniture = player.inventory.filter((e) => ITEMS[e.itemId]?.category === 'furniture');
   const spouse = world.marriedNpcId ? NPCS[world.marriedNpcId] : null;
-  const now = Date.now();
+  const highestGuild = getHighestGuildRank(world);
 
   return (
     <ModalShell
-      title="Player Homestead & Guild Castle"
-      subtitle={`Gold: ${player.gold} G · Homestead Tier ${world.housingLevel}/3 · Guild Keep Lv ${world.guildBuildings[0]?.level || 1}`}
+      title="Homestead, Faction Guilds & Stables"
+      subtitle={`Gold: ${player.gold} G · Estate Tier ${world.housingLevel}/3 · Highest Guild: ${highestGuild.guildId ? `${highestGuild.rank} (${FACTION_GUILDS[highestGuild.guildId].name})` : 'Unaffiliated'}`}
       onClose={onClose}
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               onClick={() => setTab('housing')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded text-xs font-semibold cursor-pointer ${
+              className={`min-h-[40px] flex items-center gap-2 px-3.5 py-2 rounded text-xs font-semibold cursor-pointer ${
                 tab === 'housing' ? 'bg-amber-500 text-slate-950' : 'bg-[#0d111a] border border-slate-700 text-slate-300'
               }`}
             >
@@ -60,17 +71,23 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
             </button>
             <button
               onClick={() => setTab('guild')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded text-xs font-semibold cursor-pointer ${
+              className={`min-h-[40px] flex items-center gap-2 px-3.5 py-2 rounded text-xs font-semibold cursor-pointer ${
                 tab === 'guild' ? 'bg-amber-500 text-slate-950' : 'bg-[#0d111a] border border-slate-700 text-slate-300'
               }`}
             >
-              <Castle className="w-4 h-4" />
-              Guild Castle
+              <Shield className="w-4 h-4" />
+              Faction Guilds
+            </button>
+            <button
+              onClick={() => setTab('stables')}
+              className={`min-h-[40px] flex items-center gap-2 px-3.5 py-2 rounded text-xs font-semibold cursor-pointer ${
+                tab === 'stables' ? 'bg-amber-500 text-slate-950' : 'bg-[#0d111a] border border-slate-700 text-slate-300'
+              }`}
+            >
+              <Compass className="w-4 h-4" />
+              Horses &amp; Carriages
             </button>
           </div>
-          <span className="text-[11px] text-slate-400">
-            Located through Solgard Plaza&apos;s East Doors (overland entry only)
-          </span>
         </div>
 
         {tab === 'housing' && (
@@ -97,7 +114,7 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
                     onSleepUntilDawn();
                     onClose();
                   }}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+                  className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
                 >
                   <Sun className="w-3.5 h-3.5" />
                   Sleep Until Dawn (06:00 AM · Free)
@@ -106,7 +123,7 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
                   <button
                     onClick={onUpgradeHouse}
                     disabled={player.gold < houseUpgradeCost}
-                    className={`px-4 py-2 rounded text-xs font-bold shrink-0 ${
+                    className={`min-h-[40px] px-4 py-2 rounded text-xs font-bold shrink-0 ${
                       player.gold >= houseUpgradeCost
                         ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
                         : 'bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -122,10 +139,6 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
 
             <div>
               <h3 className="text-sm font-bold text-slate-100 mb-2">Interior Furniture Slots</h3>
-              <p className="text-xs text-slate-400 mb-3">
-                Buy or craft furniture (Anvil, Alchemy Table, Hearth, Dragon Trophy, Herb Planter) and place them below for permanent passive bonuses.
-              </p>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 {world.housingSlots.map((slot) => {
                   const placed = slot.furnitureId ? ITEMS[slot.furnitureId] : null;
@@ -179,37 +192,138 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
         )}
 
         {tab === 'guild' && (
-          <div className="space-y-5">
-            <div>
-              <h3 className="text-sm font-bold text-slate-100 mb-2">Aethervale Guild Citadel Wings</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {world.guildBuildings.map((b) => {
-                  const cost = b.level * 320;
-                  const maxed = b.level >= b.maxLevel;
-                  return (
-                    <div key={b.id} className="rounded border border-slate-700 bg-[#0d111a] p-3.5 flex flex-col justify-between gap-2.5">
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-bold text-amber-300">{b.name}</span>
-                          <span className="text-xs font-mono-num text-slate-300">
-                            Lv {b.level}/{b.maxLevel}
+          <div className="space-y-4">
+            <p className="text-xs text-slate-300">
+              You begin unaffiliated. Register with any established Faction Guild below or speak to their Guildmasters inside Capitals &amp; the Grand Guild Hall. Complete Guild Contracts in the Quest Log to climb from Novice to Master!
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {(['merchant', 'hunter', 'mercenary'] as FactionGuildId[]).map((gId) => {
+                const def = FACTION_GUILDS[gId];
+                const prog = world.factionGuilds?.[gId] || { joined: false, xp: 0, rank: 'Novice', completedContracts: 0 };
+                const rankIdx = GUILD_RANK_ORDER.indexOf(prog.rank);
+                const nextRank = GUILD_RANK_ORDER[rankIdx + 1];
+                const nextXp = nextRank ? GUILD_RANK_XP[nextRank] : GUILD_RANK_XP.Master;
+                const canAfford = player.gold >= def.joinFee;
+
+                return (
+                  <div
+                    key={gId}
+                    className={`rounded border p-4 flex flex-col justify-between gap-3 ${
+                      prog.joined ? 'border-amber-400/60 bg-[#121928]' : 'border-slate-700 bg-[#0d111a]'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-amber-300">{def.name}</span>
+                        {prog.joined && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
+                            {prog.rank}
                           </span>
-                        </div>
-                        <p className="text-xs text-slate-400 mt-1">{b.description}</p>
-                        <div className="text-xs text-emerald-400 mt-1.5 font-medium">{b.bonusText}</div>
+                        )}
                       </div>
+                      <div className="text-[11px] text-sky-300">HQ: {ZONES[def.hallZone].name}</div>
+                      <p className="text-xs text-slate-300">{def.summary}</p>
+
+                      {prog.joined && (
+                        <div className="space-y-1 pt-1">
+                          <div className="flex justify-between text-[11px] font-mono-num text-slate-400">
+                            <span>Guild Reputation</span>
+                            <span>{prog.xp} / {nextXp} XP</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-amber-400"
+                              style={{ width: `${Math.min(100, (prog.xp / Math.max(1, nextXp)) * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-1 pt-1 border-t border-slate-800">
+                        {GUILD_RANK_ORDER.map((r, i) => (
+                          <div
+                            key={r}
+                            className={`text-[10px] flex items-start gap-1.5 ${
+                              prog.joined && i <= rankIdx ? 'text-emerald-300' : 'text-slate-500'
+                            }`}
+                          >
+                            <Award className="w-3 h-3 shrink-0 mt-0.5" />
+                            <span>
+                              <strong>{r}:</strong> {def.perksByRank[r]}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {prog.joined ? (
+                      <div className="text-center py-2 rounded border border-emerald-500/35 bg-emerald-950/30 text-xs font-bold text-emerald-300">
+                        Active Member · {prog.completedContracts} Contracts
+                      </div>
+                    ) : (
                       <button
-                        onClick={() => onUpgradeGuildBuilding(b.id)}
-                        disabled={maxed || player.gold < cost}
-                        className={`w-full py-1.5 rounded text-xs font-bold ${
-                          maxed
-                            ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40 cursor-default'
-                            : player.gold >= cost
+                        onClick={() => onJoinGuild(gId)}
+                        disabled={!canAfford}
+                        className={`w-full min-h-[42px] py-2 rounded text-xs font-bold ${
+                          canAfford
                             ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
                             : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                         }`}
                       >
-                        {maxed ? 'Max Level' : `Upgrade Wing (${cost} G)`}
+                        Register Membership ({def.joinFee} G)
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {tab === 'stables' && (
+          <div className="space-y-5">
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-amber-400" />
+                  Royal Stables — Riding Horses
+                </h3>
+                {player.mount !== 'none' && (
+                  <button
+                    onClick={onToggleMount}
+                    className={`px-3 py-1 rounded text-xs font-bold cursor-pointer ${
+                      player.mounted ? 'bg-amber-500 text-slate-950' : 'border border-amber-400 text-amber-300'
+                    }`}
+                  >
+                    {player.mounted ? 'Mounted (Click to Dismount)' : 'Mount Active Horse'}
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {(['draft', 'warhorse', 'royal_steed'] as Exclude<MountTier, 'none'>[]).map((tier) => {
+                  const def = MOUNT_DEFS[tier];
+                  const owned = player.mount === tier;
+                  return (
+                    <div key={tier} className={`rounded border p-3.5 bg-[#0d111a] flex flex-col justify-between gap-2.5 ${owned ? 'border-emerald-400' : 'border-slate-700'}`}>
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-bold text-amber-300">{def.name}</span>
+                          <span className="text-xs font-mono-num text-emerald-400">+{Math.round(def.speedBonus * 100)}% SPD</span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1">{def.description}</p>
+                      </div>
+                      <button
+                        disabled={owned || player.gold < def.cost}
+                        onClick={() => onBuyMount(tier)}
+                        className={`w-full min-h-[40px] rounded text-xs font-bold ${
+                          owned
+                            ? 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 cursor-default'
+                            : player.gold >= def.cost
+                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {owned ? 'Owned & Saddled' : `Purchase Steed (${def.cost} G)`}
                       </button>
                     </div>
                   );
@@ -218,62 +332,56 @@ export const HousingGuildModal: React.FC<HousingGuildModalProps> = ({
             </div>
 
             <div>
-              <h3 className="text-sm font-bold text-slate-100 mb-2 flex items-center gap-2">
-                <Users className="w-4 h-4 text-amber-300" />
-                Guild Companions &amp; Real-Time Expeditions
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {world.guildCompanions.map((comp) => {
-                  const missionDone = comp.missionEndsAt > 0 && now >= comp.missionEndsAt;
-                  const onMission = comp.missionEndsAt > 0 && now < comp.missionEndsAt;
-                  const secsLeft = onMission ? Math.ceil((comp.missionEndsAt - now) / 1000) : 0;
-
+              <h3 className="text-sm font-bold text-slate-100 mb-2">Inter-City Carriage Network</h3>
+              <p className="text-xs text-slate-400 mb-3">
+                Carriages depart directly from your current settlement to allied capitals. Merchant Guild ranks reduce ticket costs by up to 60% and bypass Kingdom War border blockades at Gold+.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {CARRIAGE_ROUTES.map((route) => {
+                  const routeKey = `${route.from}->${route.to}`;
+                  const here = route.from === player.zone;
+                  const quote = getCarriageQuote(route, world);
+                  const canTake = here && !quote.disrupted && player.gold >= quote.cost;
                   return (
-                    <div key={comp.id} className="rounded border border-slate-700 bg-[#0d111a] p-3.5 flex flex-col justify-between gap-2.5">
+                    <div
+                      key={routeKey}
+                      className={`rounded border p-3 flex flex-col justify-between gap-2 ${
+                        here ? 'border-amber-500/50 bg-[#121826]' : 'border-slate-800 bg-[#0d111a] opacity-75'
+                      }`}
+                    >
                       <div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-slate-100">{comp.name}</span>
-                          <Shield className="w-3.5 h-3.5 text-amber-400" />
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span className="text-slate-100">
+                            {ZONES[route.from].name} → {ZONES[route.to].name}
+                          </span>
+                          <span className="font-mono-num text-amber-300">{quote.cost} G</span>
                         </div>
-                        <div className={`text-[11px] mt-0.5 ${TIER_COLORS[comp.tier].text}`}>
-                          {comp.tier} · {comp.classId}
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {route.travelLabel}
+                          {quote.discountPct > 0 && ` · Guild -${quote.discountPct}%`}
                         </div>
-                        <div className="text-xs text-slate-400 mt-1 font-mono-num">
-                          Expedition Yield: +{comp.missionRewardGold} G
-                        </div>
+                        {quote.warNote && (
+                          <div className="text-[10px] text-rose-300 mt-1">{quote.warNote}</div>
+                        )}
                       </div>
-
-                      {!comp.recruited ? (
-                        <button
-                          onClick={() => onRecruitCompanion(comp.id)}
-                          disabled={player.gold < comp.recruitCost}
-                          className={`w-full py-1.5 rounded text-xs font-bold ${
-                            player.gold >= comp.recruitCost
-                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                          }`}
-                        >
-                          Recruit ({comp.recruitCost} G)
-                        </button>
-                      ) : missionDone ? (
-                        <button
-                          onClick={() => onClaimCompanion(comp.id)}
-                          className="w-full py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
-                        >
-                          Claim {comp.missionRewardGold} G + Ore
-                        </button>
-                      ) : onMission ? (
-                        <div className="w-full py-1.5 rounded bg-slate-800 text-center text-xs font-mono-num text-amber-300">
-                          Returning in {secsLeft}s
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => onDispatchCompanion(comp.id)}
-                          className="w-full py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold cursor-pointer"
-                        >
-                          Send on 30s Expedition
-                        </button>
-                      )}
+                      <button
+                        disabled={!canTake}
+                        onClick={() => {
+                          onBoardCarriage(routeKey);
+                          onClose();
+                        }}
+                        className={`w-full min-h-[38px] rounded text-xs font-bold ${
+                          canTake
+                            ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
+                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {!here
+                          ? `Depart from ${ZONES[route.from].name}`
+                          : quote.disrupted
+                          ? 'Route Suspended by War'
+                          : `Board Carriage (${quote.cost} G)`}
+                      </button>
                     </div>
                   );
                 })}

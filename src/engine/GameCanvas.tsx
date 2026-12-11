@@ -17,17 +17,25 @@ import {
   ZoneId,
 } from '../types/game';
 import {
+  addFactionGuildXp,
   addItemToInventory,
+  damagePlayerDurability,
+  evaluateGuardEntry,
   findZoneRoute,
   getDayPhaseInfo,
   getDerivedStats,
+  getDurabilityRatio,
+  getHighestGuildRank,
   getNpcScheduleStatus,
   getPlayerPowerAndAuthority,
+  isBuildingLockedByRaid,
+  maybeUpdateWorldEvent,
   tickMarketPrices,
   updateQuestProgressOnKill,
 } from '../utils/rpgLogic';
-import { getEnemySprite, getHeroSprite, getNpcSprite } from './pixelSprites';
-import { getZoneMap, MAP_COLS, MAP_ROWS, TILE_SIZE, ZoneMapData } from './worldMaps';
+import { getEnemySprite, getHeroSprite, getMountSprite, getNpcSprite } from './pixelSprites';
+import { getZoneMap, MAP_COLS, MAP_ROWS, TILE_SIZE, ZoneMapData, ZoneStation } from './worldMaps';
+import { GUILD_RANK_ORDER } from '../data/worldData';
 
 export interface HudSnapshot {
   hp: number;
@@ -48,6 +56,10 @@ export interface HudSnapshot {
   dayNumber: number;
   playerDead: boolean;
   objectiveHint: string;
+  mounted: boolean;
+  mountType: PlayerState['mount'];
+  minDurabilityPct: number;
+  worldEvent: WorldState['worldEvent'];
 }
 
 export interface GameEngineHandle {
@@ -56,7 +68,7 @@ export interface GameEngineHandle {
   triggerDodge: () => void;
   triggerInteract: () => void;
   teleportToZone: (zone: ZoneId, tx?: number, ty?: number) => void;
-  respawnPlayer: () => void;
+  respawnPlayer: (inPlace?: boolean) => void;
   setTouchMoveVector: (vx: number, vy: number) => void;
 }
 
@@ -67,7 +79,8 @@ interface GameCanvasProps {
   onHudSync: (snapshot: HudSnapshot) => void;
   onStateMutated: () => void;
   onOpenNpc: (npcId: string) => void;
-  onOpenStation: (kind: 'blacksmith' | 'alchemist' | 'market' | 'waystone' | 'housing_board' | 'guild_board' | 'raid_gate') => void;
+  onOpenStation: (kind: ZoneStation['kind']) => void;
+  onGuardGateChallenge?: (portalTarget: { targetZone: ZoneId; targetX: number; targetY: number; label: string }) => void;
   onToast: (msg: string, tone?: 'info' | 'gold' | 'legend' | 'danger') => void;
   engineRef: React.RefObject<GameEngineHandle | null>;
 }
@@ -178,6 +191,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   onStateMutated,
   onOpenNpc,
   onOpenStation,
+  onGuardGateChallenge,
   onToast,
   engineRef,
 }) => {
@@ -293,6 +307,56 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       };
     });
 
+    // Dynamic World Event Spawns (Monster Raid waves & Ultra-Rare Abyss Raid)
+    const ev = worldRef.current.worldEvent;
+    const addDynamicSpawn = (uid: string, templateId: string, tx: number, ty: number) => {
+      const tmpl = ENEMY_TEMPLATES[templateId];
+      if (!tmpl) return;
+      sim.enemies.push({
+        uid,
+        templateId,
+        x: tx * TILE_SIZE + 16,
+        y: ty * TILE_SIZE + 16,
+        spawnX: tx * TILE_SIZE + 16,
+        spawnY: ty * TILE_SIZE + 16,
+        hp: tmpl.hp,
+        maxHp: tmpl.hp,
+        alive: true,
+        respawnTimer: 999999,
+        hitFlash: 0,
+        windupTimer: 0,
+        windupMax: 0.45,
+        attackCooldown: 0.8,
+        aoeWindup: 0,
+        aoeX: 0,
+        aoeY: 0,
+        aoeRadius: 78,
+        chargeWindup: 0,
+        chargeDash: 0,
+        chargeAngle: 0,
+        chargeHitDealt: false,
+        bossEnraged: false,
+        bossVolleyCd: 2.4,
+        vx: 0,
+        vy: 0,
+        wanderTimer: Math.random() * 2,
+      });
+    };
+
+    if (ev?.active && ev.kind === 'monster_raid' && ev.targetZone === zoneId && ev.raidWavesRemaining > 0) {
+      const bossWave = ev.raidWavesRemaining === 1;
+      addDynamicSpawn('raid_invader_1', 'direwolf', 36, 46);
+      addDynamicSpawn('raid_invader_2', 'goblin_archer', 52, 46);
+      addDynamicSpawn('raid_invader_3', 'rock_golem', 58, 36);
+      addDynamicSpawn('raid_invader_4', bossWave ? 'orc_warlord' : 'frost_troll', 44, 48);
+    } else if (ev?.active && ev.kind === 'abyss_raid' && (zoneId === 'forest_ashen_wastes' || zoneId === 'daily_raid')) {
+      addDynamicSpawn('abyss_event_1', 'abyssal_stalker', 32, 34);
+      addDynamicSpawn('abyss_event_2', 'abyssal_stalker', 56, 34);
+      if (zoneId === 'forest_ashen_wastes') {
+        addDynamicSpawn('abyss_event_boss', 'abyssal_overlord', 45, 22);
+      }
+    }
+
     sim.nodes = map.nodes.map((n) => ({
       id: n.id,
       x: n.x * TILE_SIZE + 16,
@@ -369,6 +433,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const stats = getDerivedStats(p, worldRef.current);
     const taken = Math.max(2, Math.round(rawDmg - stats.def * 0.52));
     p.hp -= taken;
+
+    // Durability degradation on taking hits (3x in Abyss Raids & Dragon's Den!)
+    const wearMult =
+      sim.zoneId === 'dragons_den' || worldRef.current.worldEvent?.kind === 'abyss_raid' ? 2.4 : 0.7;
+    const prevWeaponRatio = getDurabilityRatio(p.durability?.weapon ?? 85, p.durability?.weaponMax ?? 85);
+    const prevArmorRatio = getDurabilityRatio(p.durability?.armor ?? 85, p.durability?.armorMax ?? 85);
+    p.durability = damagePlayerDurability(p, wearMult);
+    const nextArmorRatio = getDurabilityRatio(p.durability.armor, p.durability.armorMax);
+    if ((prevWeaponRatio >= 0.5 && getDurabilityRatio(p.durability.weapon, p.durability.weaponMax) < 0.5) ||
+        (prevArmorRatio >= 0.5 && nextArmorRatio < 0.5)) {
+      onToast('Equipment worn below 50% durability (-20% stats)! Visit a Blacksmith.', 'danger');
+    } else if (prevArmorRatio >= 0.2 && nextArmorRatio < 0.2) {
+      onToast('CRITICAL: Gear below 20% durability (-50% stats)! Seek repairs immediately!', 'danger');
+    }
+
     soundEngine.playHurt();
     sim.shake = Math.max(sim.shake, big ? 8 : 4);
     addFloatText(p.x, p.y - 20, `-${taken}`, big ? '#fb7185' : '#ef4444', big);
@@ -384,8 +463,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const stats = getDerivedStats(p, w);
 
     const finalExp = Math.round(expGain * stats.expMult);
-    const treasuryLvl = w.guildBuildings.find((b) => b.id === 'treasury')?.level || 1;
-    const finalGold = goldGain > 0 ? Math.round(goldGain * (1 + (treasuryLvl - 1) * 0.1)) : 0;
+    const mIdx = w.factionGuilds?.merchant?.joined
+      ? GUILD_RANK_ORDER.indexOf(w.factionGuilds.merchant.rank)
+      : 0;
+    const finalGold = goldGain > 0 ? Math.round(goldGain * (1 + mIdx * 0.05)) : 0;
 
     p.exp += finalExp;
     if (finalGold > 0) {
@@ -471,13 +552,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       spawnBurst(enemy.x, enemy.y, tmpl.accent, 22, 160);
 
       const drops: { itemId: string; qty: number }[] = [];
-      const raidLvl = w.guildBuildings.find((b) => b.id === 'raid_portal')?.level || 1;
-      const luckBonus = (raidLvl - 1) * 0.08;
+      const hunterIdx = w.factionGuilds?.hunter?.joined
+        ? GUILD_RANK_ORDER.indexOf(w.factionGuilds.hunter.rank)
+        : 0;
+      const luckBonus = hunterIdx * 0.025;
       tmpl.drops.forEach((d) => {
         if (Math.random() <= d.chance + luckBonus) {
           drops.push({ itemId: d.itemId, qty: d.qty });
         }
       });
+
+      // Weapon durability wear on strike (3x during Abyss Raid & Dragon's Den)
+      const atkWear = simRef.current.zoneId === 'dragons_den' || w.worldEvent?.kind === 'abyss_raid' ? 0.9 : 0.28;
+      p.durability = damagePlayerDurability(p, atkWear);
 
       // Monsters never drop raw Gold — only materials & loot to sell at any market!
       grantRewards(tmpl.exp, 0, drops);
@@ -490,12 +577,46 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         soundEngine.playAscend();
       });
 
+      // Handle Monster Raid Wave Defense progression
+      if (enemy.uid.startsWith('raid_invader_') && worldRef.current.worldEvent?.kind === 'monster_raid') {
+        const remainingInWave = simRef.current.enemies.filter((x) => x.uid.startsWith('raid_invader_') && x.alive).length;
+        if (remainingInWave === 0) {
+          const evNow = worldRef.current.worldEvent;
+          if (evNow.raidWavesRemaining > 1) {
+            evNow.raidWavesRemaining -= 1;
+            onToast(`Raid Wave Repelled! ${evNow.raidWavesRemaining} wave(s) left — brace yourself!`, 'gold');
+            populateZone(simRef.current.zoneId);
+          } else {
+            const targetKey = evNow.targetZone.replace('fief_montfort', 'solgard');
+            worldRef.current.localReputation = {
+              ...(worldRef.current.localReputation || {}),
+              [evNow.targetZone]: (worldRef.current.localReputation?.[evNow.targetZone] || 0) + 25,
+              [targetKey]: (worldRef.current.localReputation?.[targetKey] || 0) + 25,
+            };
+            if (worldRef.current.factionGuilds?.hunter?.joined) {
+              worldRef.current = addFactionGuildXp(worldRef.current, 'hunter', 120);
+            }
+            worldRef.current.worldEvent = null;
+            worldRef.current.lastEventCooldownUntilDay = worldRef.current.dayNumber + 6;
+            soundEngine.playAscend();
+            onToast(`VICTORY! Monster Raid on ${ZONES[simRef.current.zoneId].name} defeated (+25 Local Rep)! Buildings unlocked!`, 'legend');
+          }
+        }
+      }
+
       if (tmpl.isBoss) {
         worldRef.current.dungeonsCleared += 1;
-        if (tmpl.id === 'raid_titan') {
+        if (tmpl.id === 'abyssal_overlord' && worldRef.current.worldEvent?.kind === 'abyss_raid') {
+          worldRef.current.worldEvent = null;
+          worldRef.current.lastEventCooldownUntilDay = worldRef.current.dayNumber + 7;
+          if (worldRef.current.factionGuilds?.hunter?.joined) {
+            worldRef.current = addFactionGuildXp(worldRef.current, 'hunter', 220);
+          }
+          onToast(`ABYSSAL RIFT SEALED! ${tmpl.name} vanquished!`, 'legend');
+        } else if (tmpl.id === 'raid_titan') {
           worldRef.current.lastDailyRaidDay = worldRef.current.dayNumber;
           worldRef.current.dailyRaidClears += 1;
-          onToast(`DAILY RAID CLEARED! Abyssal Titan Malakor vanquished!`, 'legend');
+          onToast(`SANCTUM CLEARED! Abyssal Titan Malakor vanquished!`, 'legend');
         } else {
           onToast(`Boss Defeated: ${tmpl.name}!`, 'legend');
         }
@@ -763,18 +884,67 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       });
     });
 
-    // Stations
+    // Stations (locked during active Monster Raid!)
     sim.map.stations.forEach((st) => {
       const sx = st.x * TILE_SIZE + 16;
       const sy = st.y * TILE_SIZE + 16;
-      consider(Math.hypot(p.x - sx, p.y - sy), 62, st.label, 'station', () => onOpenStation(st.kind));
+      const locked =
+        isBuildingLockedByRaid(w, sim.zoneId) &&
+        st.kind !== 'waystone' &&
+        st.kind !== 'faction_guild' &&
+        st.kind !== 'raid_gate' &&
+        st.kind !== 'weekly_dungeon';
+      consider(
+        Math.hypot(p.x - sx, p.y - sy),
+        62,
+        locked ? `${st.label} (Siege Locked)` : st.label,
+        'station',
+        () => {
+          if (locked) {
+            onToast('Town buildings are barricaded during the active Monster Raid! Defeat the raiders outside!', 'danger');
+            return;
+          }
+          onOpenStation(st.kind);
+        }
+      );
     });
 
-    // Portals
+    // Portals (Smart Guard Gate Checks & Hidden Dragon's Den)
     sim.map.portals.forEach((pt) => {
       const px = pt.x * TILE_SIZE + 16;
       const py = pt.y * TILE_SIZE + 16;
       consider(Math.hypot(p.x - px, p.y - py), 58, pt.label, 'portal', () => {
+        if (pt.targetZone === 'dragons_den' && !w.discoveredDragonsDen) {
+          const hIdx = w.factionGuilds?.hunter?.joined
+            ? GUILD_RANK_ORDER.indexOf(w.factionGuilds.hunter.rank)
+            : -1;
+          if (hIdx >= 2 || Math.random() < 0.25) {
+            w.discoveredDragonsDen = true;
+            soundEngine.playAscend();
+            onToast("Discovered the Hidden Dragon's Den! Scorching magma rifts await.", 'legend');
+            teleportToZone(pt.targetZone, pt.targetX, pt.targetY);
+          } else {
+            onToast("Ancient volcanic seals bar the Dragon's Den. Reach Silver Rank in the Monster Hunter Guild or keep scouting Ashwood.", 'danger');
+          }
+          return;
+        }
+        if (pt.targetZone.startsWith('palace_') || pt.targetZone.startsWith('fief_')) {
+          const check = evaluateGuardEntry(p, w, pt.targetZone);
+          if (!check.allowed) {
+            if (onGuardGateChallenge) {
+              onGuardGateChallenge({
+                targetZone: pt.targetZone,
+                targetX: pt.targetX,
+                targetY: pt.targetY,
+                label: pt.label,
+              });
+            } else {
+              onToast(check.reason, 'danger');
+            }
+            return;
+          }
+          onToast(check.reason, 'info');
+        }
         teleportToZone(pt.targetZone, pt.targetX, pt.targetY);
       });
     });
@@ -810,6 +980,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     p.zone = zoneId;
     p.x = tx * TILE_SIZE + 16;
     p.y = ty * TILE_SIZE + 16;
+    const zDef = ZONES[zoneId];
+    if (p.mounted && (zDef.type === 'palace' || zDef.type === 'fief' || zoneId === 'housing' || zoneId === 'guild_castle')) {
+      p.mounted = false;
+    }
+    if (zoneId === 'forest_ashen_wastes' && !w.discoveredDragonsDen) {
+      const hIdx = w.factionGuilds?.hunter?.joined
+        ? GUILD_RANK_ORDER.indexOf(w.factionGuilds.hunter.rank)
+        : -1;
+      if (hIdx >= 2) {
+        w.discoveredDragonsDen = true;
+        onToast("Hunter Guild Silver Clue: Hidden Dragon's Den revealed in Northeast Ashwood!", 'legend');
+      }
+    }
     if (!p.discoveredWaystones.includes(zoneId)) {
       p.discoveredWaystones.push(zoneId);
     }
@@ -819,11 +1002,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
     populateZone(zoneId);
     soundEngine.playCast();
-    const zDef = ZONES[zoneId];
     if (arrivedAtTracked) {
       onToast(`Arrived at tracked destination: ${zDef.name}!`, 'gold');
     } else if (zDef.type === 'dungeon' || zDef.type === 'raid') {
-      onToast(`Entered ${zDef.name} — No Auto-Regen! Rely on Potions, Food & Skills.`, 'danger');
+      onToast(`Entered ${zDef.name} — No Auto-Regen! Watch equipment durability.`, 'danger');
     } else if (zDef.type === 'forest') {
       onToast(`Entered ${zDef.name} — Safe Village NW, Monsters roam the wilds!`, 'info');
     } else {
@@ -832,13 +1014,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     onStateMutated();
   };
 
-  const respawnPlayer = () => {
+  const respawnPlayer = (inPlace = false) => {
     const p = playerRef.current;
     const stats = getDerivedStats(p, worldRef.current);
     p.hp = stats.maxHp;
     p.mp = stats.maxMp;
     simRef.current.dead = false;
-    teleportToZone('solgard', 44, 31);
+    simRef.current.invulnTimer = 2.5;
+    if (!inPlace) {
+      teleportToZone('solgard', 44, 31);
+    }
   };
 
   useImperativeHandle(engineRef, () => ({
@@ -965,10 +1150,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
             if (w.marriedNpcId && w.lastSpouseGiftDay < w.dayNumber) {
               w.lastSpouseGiftDay = w.dayNumber;
+              const spouseNpc = NPCS[w.marriedNpcId];
               if (w.marriedNpcId === 'lyra') p.inventory = addItemToInventory(p.inventory, 'greater_hp_pot', 1);
-              if (w.marriedNpcId === 'seraphina') p.gold += 80;
-              onToast(`Day ${w.dayNumber}: ${NPCS[w.marriedNpcId]?.name || 'Your spouse'} left a morning gift for you!`, 'gold');
+              else if (w.marriedNpcId === 'seraphina') p.gold += 80;
+              else if (spouseNpc?.socialRank === 'queen' || spouseNpc?.socialRank === 'king') p.gold += 280;
+              else if (spouseNpc?.socialRank === 'noble') p.gold += 140;
+              else p.gold += 45;
+              onToast(`Day ${w.dayNumber}: ${spouseNpc?.name || 'Your spouse'} shared daily household provisions!`, 'gold');
             }
+            // Rare World Event Scheduler (3%-5% per 7-day cycle + cooldown)
+            const evRes = maybeUpdateWorldEvent(w);
+            worldRef.current = evRes.nextWorld;
+            if (evRes.announcement) {
+              onToast(evRes.announcement, evRes.nextWorld.worldEvent ? 'danger' : 'info');
+              if (evRes.nextWorld.worldEvent?.targetZone === sim.zoneId) {
+                populateZone(sim.zoneId);
+              }
+            }
+            onStateMutated();
           }
 
           sim.marketAcc += dt;
@@ -1354,8 +1553,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // === RENDER ===
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.save();
-      ctx.scale(dpr, dpr);
       ctx.imageSmoothingEnabled = false;
 
       const worldW = MAP_COLS * TILE_SIZE;
@@ -1382,7 +1581,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const maxR = Math.min(MAP_ROWS - 1, Math.ceil((sim.camY + ch) / TILE_SIZE) + 1);
       const isSnowZone = sim.zoneId === 'kingdom_frostwatch' || sim.zoneId === 'forest_ironpass' || sim.zoneId === 'palace_frostwatch';
       const isDesertZone = sim.zoneId === 'kingdom_sunspire' || sim.zoneId === 'palace_sunspire' || sim.zoneId === 'fief_devries' || sim.zoneId === 'aurelia' || sim.zoneId === 'forest_corsair_cove';
-      const isAshenZone = sim.zoneId === 'ashen' || sim.zoneId === 'palace_ashen' || sim.zoneId === 'fief_valerius' || sim.zoneId === 'forest_ashen_wastes' || sim.zoneId === 'dungeon_spire' || sim.zoneId === 'daily_raid';
+      const isAshenZone = sim.zoneId === 'ashen' || sim.zoneId === 'palace_ashen' || sim.zoneId === 'fief_valerius' || sim.zoneId === 'forest_ashen_wastes' || sim.zoneId === 'dungeon_spire' || sim.zoneId === 'daily_raid' || sim.zoneId === 'dragons_den';
 
       for (let r = minR; r <= maxR; r++) {
         for (let c = minC; c <= maxC; c++) {
@@ -1428,44 +1627,54 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
 
             if (t === 'tree') {
-              ctx.fillStyle = 'rgba(0,0,0,0.34)';
-              ctx.fillRect(tx + 3, ty + 24, 26, 6);
-              ctx.fillStyle = '#5c2b0e';
-              ctx.fillRect(tx + 11, ty + 17, 10, 11);
-              ctx.fillStyle = '#7c3f18';
-              ctx.fillRect(tx + 13, ty + 18, 3, 9);
+              const sway = Math.round(Math.sin(timeSec * 1.9 + r * 0.7 + c * 0.5) * 1.3);
+              ctx.fillStyle = 'rgba(0,0,0,0.36)';
+              ctx.beginPath();
+              ctx.ellipse(tx + 16, ty + 27, 13, 4, 0, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#451a03';
+              ctx.fillRect(tx + 12, ty + 16, 8, 12);
+              ctx.fillStyle = '#78350f';
+              ctx.fillRect(tx + 14, ty + 17, 3, 10);
 
               if (isSnowZone) {
                 ctx.fillStyle = '#0f5132';
-                ctx.fillRect(tx + 3, ty + 10, 26, 10);
+                ctx.fillRect(tx + 3 + sway, ty + 11, 26, 9);
                 ctx.fillStyle = '#15803d';
-                ctx.fillRect(tx + 6, ty + 5, 20, 9);
+                ctx.fillRect(tx + 6 + sway, ty + 5, 20, 8);
                 ctx.fillStyle = '#e0f2fe';
-                ctx.fillRect(tx + 7, ty + 2, 18, 6);
-                ctx.fillRect(tx + 11, ty, 10, 3);
+                ctx.fillRect(tx + 7 + sway, ty + 2, 18, 5);
+                ctx.fillRect(tx + 11 + sway, ty - 1, 10, 4);
               } else if (isAshenZone) {
-                ctx.fillStyle = '#3f2e2b';
-                ctx.fillRect(tx + 4, ty + 8, 24, 12);
-                ctx.fillStyle = '#9a3412';
-                ctx.fillRect(tx + 7, ty + 3, 18, 9);
-                ctx.fillStyle = '#ea580c';
-                ctx.fillRect(tx + 11, ty + 4, 9, 4);
+                ctx.fillStyle = '#292524';
+                ctx.fillRect(tx + 4 + sway, ty + 9, 24, 11);
+                ctx.fillStyle = '#7c2d12';
+                ctx.fillRect(tx + 7 + sway, ty + 4, 18, 8);
+                ctx.fillStyle = '#f97316';
+                ctx.fillRect(tx + 10 + sway, ty + 5, 10, 4);
+                ctx.fillStyle = '#fde047';
+                ctx.fillRect(tx + 13 + sway, ty + 6, 4, 2);
               } else if (isDesertZone) {
-                // Sun-dappled Oasis Palm Canopy
                 ctx.fillStyle = '#15803d';
-                ctx.fillRect(tx + 2, ty + 6, 28, 8);
+                ctx.fillRect(tx + 1 + sway, ty + 7, 30, 7);
                 ctx.fillStyle = '#22c55e';
-                ctx.fillRect(tx + 6, ty + 2, 20, 7);
+                ctx.fillRect(tx + 5 + sway, ty + 2, 22, 7);
+                ctx.fillStyle = '#86efac';
+                ctx.fillRect(tx + 10 + sway, ty + 2, 10, 3);
               } else {
                 const darkLeaf = sim.zoneId === 'verdant' || sim.zoneId === 'forest_whisperwood' ? '#14532d' : '#166534';
                 const midLeaf = sim.zoneId === 'verdant' || sim.zoneId === 'forest_whisperwood' ? '#15803d' : '#16a34a';
                 const hiLeaf = '#4ade80';
                 ctx.fillStyle = darkLeaf;
-                ctx.fillRect(tx + 3, ty + 8, 26, 13);
+                ctx.beginPath();
+                ctx.arc(tx + 16 + sway, ty + 13, 12, 0, Math.PI * 2);
+                ctx.fill();
                 ctx.fillStyle = midLeaf;
-                ctx.fillRect(tx + 5, ty + 3, 22, 11);
+                ctx.beginPath();
+                ctx.arc(tx + 15 + sway, ty + 9, 9.5, 0, Math.PI * 2);
+                ctx.fill();
                 ctx.fillStyle = hiLeaf;
-                ctx.fillRect(tx + 9, ty + 3, 10, 4);
+                ctx.fillRect(tx + 10 + sway, ty + 3, 9, 4);
               }
             }
           } else if (t === 'path') {
@@ -1935,18 +2144,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillStyle = 'rgba(0,0,0,0.28)';
         ctx.fillRect(sx + 2, sy + 24, 28, 6);
 
-        if (st.kind === 'blacksmith') {
-          // Forge Hearth + Anvil + Hammer
-          ctx.fillStyle = '#475569';
+        if (st.kind === 'blacksmith' || st.kind === 'repair_anvil') {
+          // Forge Hearth + Anvil + Hammer + Embers
+          ctx.fillStyle = '#334155';
           ctx.fillRect(sx + 4, sy + 14, 24, 12);
           ctx.fillStyle = '#64748b';
           ctx.fillRect(sx + 2, sy + 10, 28, 6);
           ctx.fillStyle = Math.sin(timeSec * 8 + sx) > 0 ? '#f97316' : '#fbbf24';
           ctx.fillRect(sx + 8, sy + 6, 8, 5);
-          ctx.fillStyle = '#94a3b8';
-          ctx.fillRect(sx + 18, sy + 4, 8, 5);
+          ctx.fillStyle = st.kind === 'repair_anvil' ? '#38bdf8' : '#cbd5e1';
+          ctx.fillRect(sx + 18, sy + 4, 9, 5);
         } else if (st.kind === 'alchemist') {
-          // Bubbling Cauldron + Glowing Flasks
           ctx.fillStyle = '#1e293b';
           ctx.fillRect(sx + 5, sy + 11, 22, 16);
           ctx.fillStyle = '#334155';
@@ -1956,7 +2164,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.fillStyle = '#38bdf8';
           ctx.fillRect(sx + 12, sy + 3, 4, 4);
         } else if (st.kind === 'market') {
-          // Striped Caravan Counter Stall + Wares
           ctx.fillStyle = '#92400e';
           ctx.fillRect(sx + 2, sy + 14, 28, 14);
           ctx.fillStyle = '#f59e0b';
@@ -1968,8 +2175,27 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.fillRect(sx + 8, sy + 12, 6, 4);
           ctx.fillStyle = '#ef4444';
           ctx.fillRect(sx + 18, sy + 12, 6, 4);
+        } else if (st.kind === 'carriage_post') {
+          // Timber Stagecoach Signpost & Lantern
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(sx + 13, sy + 4, 6, 24);
+          ctx.fillStyle = '#d97706';
+          ctx.fillRect(sx + 4, sy + 7, 24, 7);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(sx + 22, sy + 13, 5, 6);
+        } else if (st.kind === 'faction_guild') {
+          // Crest Banner & Registration Lectern
+          ctx.fillStyle = '#4c1d95';
+          ctx.fillRect(sx + 4, sy + 4, 24, 22);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(sx + 12, sy + 8, 8, 10);
+        } else if (st.kind === 'weekly_dungeon') {
+          const pulse = Math.sin(timeSec * 4) * 2;
+          ctx.fillStyle = '#312e81';
+          ctx.fillRect(sx + 4, sy + 4, 24, 24);
+          ctx.fillStyle = '#a855f7';
+          ctx.fillRect(sx + 8, sy + 8 + pulse * 0.5, 16, 16);
         } else if (st.kind === 'waystone') {
-          // Floating Arcane Crystal Obelisk
           const hover = Math.sin(timeSec * 4) * 2;
           ctx.fillStyle = '#334155';
           ctx.fillRect(sx + 6, sy + 20, 20, 8);
@@ -1978,7 +2204,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.fillStyle = '#bae6fd';
           ctx.fillRect(sx + 13, sy + 7 + hover, 6, 10);
         } else {
-          // Carved Wooden Notice / Guild / Raid Board
           ctx.fillStyle = '#78350f';
           ctx.fillRect(sx + 5, sy + 14, 4, 14);
           ctx.fillRect(sx + 23, sy + 14, 4, 14);
@@ -1996,15 +2221,48 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillText(st.label, sx + 16, sy - 4);
       });
 
-      // Draw Resource Nodes
+      // Draw Detailed Multi-Layered Resource Nodes (Ores & Botanical Plants)
       sim.nodes.forEach((n) => {
         if (!n.available) return;
-        ctx.fillStyle = n.kind === 'ore' ? '#64748b' : '#15803d';
+        const glint = Math.sin(timeSec * 4 + n.x) > 0.65;
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
         ctx.beginPath();
-        ctx.arc(n.x, n.y, 11, 0, Math.PI * 2);
+        ctx.ellipse(n.x, n.y + 9, 12, 4, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = ITEMS[n.itemId]?.color || '#fbbf24';
-        ctx.fillRect(n.x - 4, n.y - 4, 8, 8);
+
+        if (n.kind === 'ore') {
+          const crystalColor = ITEMS[n.itemId]?.color || '#fbbf24';
+          ctx.fillStyle = '#475569';
+          ctx.beginPath();
+          ctx.arc(n.x, n.y + 2, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(n.x - 9, n.y - 3, 18, 9);
+          // Gleaming multi-shard veins
+          ctx.fillStyle = crystalColor;
+          ctx.fillRect(n.x - 6, n.y - 8, 5, 9);
+          ctx.fillRect(n.x + 1, n.y - 10, 6, 11);
+          ctx.fillRect(n.x - 2, n.y - 2, 5, 6);
+          ctx.fillStyle = glint ? '#ffffff' : 'rgba(255,255,255,0.45)';
+          ctx.fillRect(n.x + 2, n.y - 9, 2, 4);
+        } else {
+          const sway = Math.round(Math.sin(timeSec * 2.5 + n.x) * 1.2);
+          const petalColor = ITEMS[n.itemId]?.color || '#4ade80';
+          ctx.fillStyle = '#14532d';
+          ctx.fillRect(n.x - 6, n.y + 1, 12, 5);
+          ctx.fillStyle = '#22c55e';
+          ctx.fillRect(n.x - 1, n.y - 6, 2, 10);
+          ctx.fillRect(n.x - 7, n.y - 1, 5, 3);
+          ctx.fillRect(n.x + 2, n.y - 1, 5, 3);
+          ctx.fillStyle = petalColor;
+          ctx.fillRect(n.x - 5 + sway, n.y - 10, 4, 4);
+          ctx.fillRect(n.x + 1 + sway, n.y - 10, 4, 4);
+          ctx.fillRect(n.x - 2 + sway, n.y - 12, 4, 5);
+          if (glint) {
+            ctx.fillStyle = '#fef08a';
+            ctx.fillRect(n.x - 1 + sway, n.y - 9, 2, 2);
+          }
+        }
       });
 
       const animFrame = (Math.floor(timeSec * 3) % 2) as 0 | 1;
@@ -2060,14 +2318,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           return;
         }
 
-        // Guard Night Watch Lantern Aura
-        if (npc.socialRank === 'guard' && dayPhase.isNight) {
-          const lanternGrad = ctx.createRadialGradient(nx, ny, 6, nx, ny, 46);
-          lanternGrad.addColorStop(0, 'rgba(251, 191, 36, 0.28)');
+        // Guard Lantern Aura during Evening & Night
+        if (npc.socialRank === 'guard' && (dayPhase.isNight || dayPhase.isLanternsLit)) {
+          const guardAlpha = Math.max(0.16, Math.min(0.32, dayPhase.lanternIntensity * 0.85));
+          const lanternGrad = ctx.createRadialGradient(nx, ny, 6, nx, ny, 48);
+          lanternGrad.addColorStop(0, `rgba(251, 191, 36, ${guardAlpha})`);
           lanternGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
           ctx.fillStyle = lanternGrad;
           ctx.beginPath();
-          ctx.arc(nx, ny, 46, 0, Math.PI * 2);
+          ctx.arc(nx, ny, 48, 0, Math.PI * 2);
           ctx.fill();
         }
 
@@ -2217,8 +2476,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         } else {
           const isMonarch = npc.socialRank === 'king' || npc.socialRank === 'queen';
           const isMaster = npc.socialRank === 'swordmaster' || npc.socialRank === 'archmage';
-          const drawSz = isMonarch || isMaster ? 42 : 36;
-          const spr = getNpcSprite(npc.id, npc.shirtColor, npc.hairColor, npc.skinColor, npc.race, npc.socialRank, animFrame, npc.accentColor);
+          const isChild =
+            npc.familyRole === 'child' ||
+            npc.familyRole === 'prince' ||
+            npc.familyRole === 'princess' ||
+            npc.familyRole === 'noble_heir';
+          const drawSz = isChild ? 28 : isMonarch || isMaster ? 42 : 36;
+          const spr = getNpcSprite(
+            npc.id,
+            npc.shirtColor,
+            npc.hairColor,
+            npc.skinColor,
+            npc.race,
+            npc.socialRank,
+            animFrame,
+            npc.accentColor,
+            npc.gender || 'male',
+            isChild
+          );
           ctx.drawImage(spr, Math.round(nx - drawSz / 2), Math.round(ny - drawSz / 2 - 4), drawSz, drawSz);
 
           ctx.textAlign = 'center';
@@ -2251,9 +2526,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               : npc.socialRank === 'guard'
               ? '🛡 '
               : '';
+          const sexMark = npc.gender === 'female' ? '♀' : '♂';
           const lockMark = authLocked ? ' 🔒' : '';
-          const tag = w.marriedNpcId === npc.id ? `♥ ${npc.name}` : `${crownMark}${npc.name}${lockMark}`;
-          ctx.fillText(tag, nx, ny - 28);
+          const tag = w.marriedNpcId === npc.id ? `♥ ${npc.name}` : `${crownMark}${npc.name} ${sexMark}${lockMark}`;
+          ctx.fillText(tag, nx, ny - (isChild ? 23 : 28));
 
           ctx.font = 'bold 9px monospace';
           ctx.fillStyle = authLocked ? '#fb923c' : '#94a3b8';
@@ -2261,7 +2537,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.fillText(
             `Lv ${npc.level}${authLocked ? ` · Auth ${npc.requiredAuthority}` : occLabel ? ` · ${occLabel}` : ''}`,
             nx,
-            ny - 18
+            ny - (isChild ? 14 : 18)
           );
         }
       });
@@ -2335,9 +2611,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillRect(e.x - bw / 2, e.y - size / 2 - 8, bw * Math.max(0, e.hp / e.maxHp), 4);
       });
 
-      // Draw Player Hero
+      // Draw Player Hero (+ Mount when riding overland)
       const pFrame = (Math.floor(sim.walkPhase) % 2) as 0 | 1;
-      const heroSpr = getHeroSprite(p.race, p.classId, p.classTier, pFrame, sim.facing);
+      const isRidingOverland =
+        p.mounted &&
+        p.mount !== 'none' &&
+        zoneDef.type !== 'palace' &&
+        zoneDef.type !== 'fief' &&
+        sim.zoneId !== 'housing' &&
+        sim.zoneId !== 'guild_castle';
+      const heroSpr = getHeroSprite(p.race, p.classId, p.classTier, pFrame, sim.facing, p.gender || 'male');
       if (sim.invulnTimer > 0) {
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 2;
@@ -2353,7 +2636,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
       ctx.save();
       if (sim.dodgeTimer > 0) ctx.globalAlpha = 0.65;
-      ctx.drawImage(heroSpr, Math.round(p.x - 18), Math.round(p.y - 22), 36, 36);
+      if (isRidingOverland) {
+        const mountSpr = getMountSprite(p.mount, pFrame, sim.facing);
+        if (mountSpr) ctx.drawImage(mountSpr, Math.round(p.x - 22), Math.round(p.y - 20), 44, 44);
+        ctx.drawImage(heroSpr, Math.round(p.x - 18), Math.round(p.y - 29), 36, 36);
+      } else {
+        ctx.drawImage(heroSpr, Math.round(p.x - 18), Math.round(p.y - 22), 36, 36);
+      }
       ctx.restore();
 
       // Slashes
@@ -2406,29 +2695,44 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       // Ambient World Biome Motes (fireflies, snowflakes, embers) + Warm Lantern Lighting
       const phaseInfo = getDayPhaseInfo(w.worldTimeSeconds);
-      const isNightNow = phaseInfo.phase === 'Night';
-      const lightIntensity = isNightNow ? 0.34 : phaseInfo.phase === 'Dawn' || phaseInfo.phase === 'Evening' ? 0.22 : 0.12;
-      sim.map.props.forEach((pr) => {
-        if (pr.kind !== 'lamp' && pr.kind !== 'brazier' && pr.kind !== 'shop_forge' && pr.kind !== 'shop_tavern') return;
-        const lx = pr.x * TILE_SIZE + (pr.kind.startsWith('shop_') ? 48 : 16);
-        const ly = pr.y * TILE_SIZE + (pr.kind.startsWith('shop_') ? 40 : 12);
-        if (lx < sim.camX - 140 || lx > sim.camX + cw + 140 || ly < sim.camY - 140 || ly > sim.camY + ch + 140) return;
-        const rad = pr.kind === 'brazier' || pr.kind.startsWith('shop_') ? 92 : 68;
-        const g = ctx.createRadialGradient(lx, ly, 6, lx, ly, rad);
-        g.addColorStop(0, `rgba(251, 191, 36, ${lightIntensity})`);
-        g.addColorStop(1, 'rgba(251, 191, 36, 0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(lx, ly, rad, 0, Math.PI * 2);
-        ctx.fill();
-      });
+      const isNightOrEvening = phaseInfo.phase === 'Night' || phaseInfo.phase === 'Evening';
+      const lightIntensity = Math.max(0.06, phaseInfo.lanternIntensity);
+      if (lightIntensity > 0.06 || phaseInfo.isLanternsLit) {
+        const flicker = Math.sin(timeSec * 5.2) * 0.018;
+        const lampAlpha = Math.max(0.04, Math.min(0.42, lightIntensity + flicker));
+        sim.map.props.forEach((pr) => {
+          if (pr.kind !== 'lamp' && pr.kind !== 'brazier' && pr.kind !== 'shop_forge' && pr.kind !== 'shop_tavern') return;
+          const lx = pr.x * TILE_SIZE + (pr.kind.startsWith('shop_') ? 48 : 16);
+          const ly = pr.y * TILE_SIZE + (pr.kind.startsWith('shop_') ? 40 : 12);
+          if (lx < sim.camX - 140 || lx > sim.camX + cw + 140 || ly < sim.camY - 140 || ly > sim.camY + ch + 140) return;
+          const rad = pr.kind === 'brazier' || pr.kind.startsWith('shop_') ? 96 : 72;
+          const g = ctx.createRadialGradient(lx, ly, 6, lx, ly, rad);
+          g.addColorStop(0, `rgba(251, 191, 36, ${lampAlpha})`);
+          g.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(lx, ly, rad, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
 
-      // Ambient drifting motes in visible camera area
-      for (let m = 0; m < 18; m++) {
-        const mx = sim.camX + (((m * 197 + Math.floor(timeSec * (isSnowZone ? 22 : 14) * (m % 2 === 0 ? 1 : -0.6))) % Math.max(1, Math.floor(cw))) + Math.floor(cw)) % Math.max(1, Math.floor(cw));
-        const my = sim.camY + (((m * 113 + Math.floor(timeSec * (isAshenZone ? -26 : isSnowZone ? 34 : 10))) % Math.max(1, Math.floor(ch))) + Math.floor(ch)) % Math.max(1, Math.floor(ch));
-        ctx.fillStyle = isSnowZone ? 'rgba(224,242,254,0.65)' : isAshenZone ? 'rgba(251,146,60,0.65)' : 'rgba(253,224,71,0.42)';
-        ctx.fillRect(Math.round(mx), Math.round(my), isSnowZone ? 3 : 2, isSnowZone ? 3 : 2);
+      // Ambient drifting motes in visible camera area (pollen, evening/night fireflies, snow, embers, Abyss purple rift particles)
+      const isAbyssEventNow = Boolean(w.worldEvent?.active && w.worldEvent.kind === 'abyss_raid');
+      const isDragonDen = sim.zoneId === 'dragons_den';
+      const moteColor = isAbyssEventNow
+        ? 'rgba(192,132,252,0.72)'
+        : isDragonDen || isAshenZone
+        ? 'rgba(251,146,60,0.72)'
+        : isSnowZone
+        ? 'rgba(224,242,254,0.68)'
+        : isNightOrEvening
+        ? 'rgba(190,242,100,0.62)'
+        : 'rgba(253,224,71,0.45)';
+      for (let m = 0; m < 22; m++) {
+        const mx = sim.camX + (((m * 197 + Math.floor(timeSec * (isSnowZone ? 22 : isAbyssEventNow ? 24 : 14) * (m % 2 === 0 ? 1 : -0.6))) % Math.max(1, Math.floor(cw))) + Math.floor(cw)) % Math.max(1, Math.floor(cw));
+        const my = sim.camY + (((m * 113 + Math.floor(timeSec * (isAshenZone || isDragonDen ? -28 : isSnowZone ? 34 : 10))) % Math.max(1, Math.floor(ch))) + Math.floor(ch)) % Math.max(1, Math.floor(ch));
+        ctx.fillStyle = moteColor;
+        ctx.fillRect(Math.round(mx), Math.round(my), isSnowZone || isDragonDen ? 3 : 2, isSnowZone || isDragonDen ? 3 : 2);
       }
 
       // Overland Compass Routing & Objective Guide Arrow around hero
@@ -2501,15 +2805,30 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       ctx.restore();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Day/Night atmospheric tint (indoors palaces & homestead stay warmly candlelit)
+      // Smooth 5-phase Morning / Noon / Afternoon / Evening / Night atmospheric lighting (indoors stay warmly candlelit)
       const isBrightInterior = zoneDef.type === 'palace' || sim.zoneId === 'housing' || sim.zoneId === 'guild_castle';
-      if (phaseInfo.phase === 'Night') {
-        ctx.fillStyle = isBrightInterior ? 'rgba(15, 23, 42, 0.08)' : 'rgba(7, 11, 28, 0.30)';
-        ctx.fillRect(0, 0, cw, ch);
-      } else if (phaseInfo.phase === 'Dawn' || phaseInfo.phase === 'Evening') {
-        ctx.fillStyle = isBrightInterior ? 'rgba(180, 83, 9, 0.04)' : 'rgba(180, 83, 9, 0.09)';
-        ctx.fillRect(0, 0, cw, ch);
+      ctx.fillStyle = isBrightInterior ? phaseInfo.interiorTintColor : phaseInfo.tintColor;
+      ctx.fillRect(0, 0, cw + 2, ch + 2);
+
+      if (!isBrightInterior && zoneDef.type !== 'dungeon' && zoneDef.type !== 'raid') {
+        const sunX =
+          phaseInfo.phase === 'Morning'
+            ? cw * 0.18
+            : phaseInfo.phase === 'Noon'
+            ? cw * 0.5
+            : phaseInfo.phase === 'Afternoon'
+            ? cw * 0.78
+            : phaseInfo.phase === 'Evening'
+            ? cw * 0.88
+            : cw * 0.25;
+        const sunY = phaseInfo.phase === 'Noon' ? -ch * 0.1 : ch * 0.04;
+        const skyGrad = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, Math.max(cw, ch) * 0.75);
+        skyGrad.addColorStop(0, phaseInfo.skyGlowColor);
+        skyGrad.addColorStop(1, phaseInfo.skyGlowEdgeColor);
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, cw + 2, ch + 2);
       }
 
       // Sync HUD at ~15Hz
@@ -2517,6 +2836,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (sim.hudTimer >= 0.07) {
         sim.hudTimer = 0;
         const near = findNearestInteractable();
+        const dur = p.durability || { weapon: 85, weaponMax: 85, armor: 85, armorMax: 85, ring: 85, ringMax: 85 };
+        const minDurPct = Math.round(
+          Math.min(
+            getDurabilityRatio(dur.weapon, dur.weaponMax),
+            getDurabilityRatio(dur.armor, dur.armorMax),
+            getDurabilityRatio(dur.ring, dur.ringMax)
+          ) * 100
+        );
         onHudSync({
           hp: Math.round(p.hp),
           maxHp: stats.maxHp,
@@ -2536,6 +2863,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           dayNumber: w.dayNumber,
           playerDead: sim.dead,
           objectiveHint,
+          mounted: Boolean(p.mounted && p.mount !== 'none'),
+          mountType: p.mount || 'none',
+          minDurabilityPct: minDurPct,
+          worldEvent: w.worldEvent || null,
         });
       }
     };

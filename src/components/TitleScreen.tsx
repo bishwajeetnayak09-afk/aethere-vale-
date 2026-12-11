@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Volume2, VolumeX, Upload } from 'lucide-react';
+import { Download, Volume2, VolumeX, Upload } from 'lucide-react';
 import titleKeyArt from '../assets/images/aethervale_title_keyart_1796885171187.jpg';
 import { CombatClassId, GameSaveData, RaceId } from '../types/game';
 import { RACES, CLASSES } from '../data/worldData';
@@ -232,6 +232,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             Import Save
             <input type="file" accept="application/json" onChange={handleImportFile} className="hidden" />
           </label>
+          <a
+            href="./aethervale-crazygames.zip"
+            download="aethervale-crazygames.zip"
+            className="min-h-[44px] flex items-center gap-2 px-4 py-3 rounded border border-emerald-500/45 bg-emerald-950/40 hover:border-emerald-400 text-emerald-200 text-xs font-semibold whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download CrazyGames ZIP
+          </a>
         </div>
 
         {/* Single flat control hint line */}
